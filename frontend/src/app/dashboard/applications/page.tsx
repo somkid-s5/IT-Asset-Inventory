@@ -71,7 +71,7 @@ type ApplicationFormValues = {
   accessMethod: string;
 };
 
-type ApplicationListResponse = {
+type ApplicationListResponse = Application[] | {
   data: Application[];
   total: number;
   page: number;
@@ -203,7 +203,15 @@ export default function ApplicationsPage() {
         })
       ).data,
   });
-  const data = applicationsQuery.data?.data ?? [];
+  const response = applicationsQuery.data;
+  const responseRows = Array.isArray(response) ? response : response?.data ?? [];
+  const total = Array.isArray(response) ? response.length : response?.total ?? 0;
+  const totalPages = Array.isArray(response)
+    ? Math.max(1, Math.ceil(total / serverPageSize))
+    : response?.totalPages ?? 0;
+  const data = Array.isArray(response)
+    ? responseRows.slice((serverPage - 1) * serverPageSize, serverPage * serverPageSize)
+    : responseRows;
   const isSearchSettled = searchInput.trim() === query;
 
   const create = useMutation({
@@ -414,7 +422,7 @@ export default function ApplicationsPage() {
     getCoreRowModel: getCoreRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
     manualPagination: true,
-    pageCount: applicationsQuery.data?.totalPages ?? 0,
+    pageCount: totalPages,
     state: {
       pagination: { pageIndex: serverPage - 1, pageSize: serverPageSize },
     },
@@ -547,7 +555,7 @@ export default function ApplicationsPage() {
           <InventoryPagination
             page={serverPage}
             pageSize={serverPageSize}
-            total={applicationsQuery.data?.total ?? 0}
+            total={total}
             onPageChange={setServerPage}
             onPageSizeChange={(pageSize) => {
               setServerPageSize(pageSize);
