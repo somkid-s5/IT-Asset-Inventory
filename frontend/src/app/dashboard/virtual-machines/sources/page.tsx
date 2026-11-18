@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState, useMemo, useCallback } from "react";
+import { useEffect, useState, useMemo, useCallback, useRef } from "react";
 import { usePageHeader } from "@/contexts/PageHeaderContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import {
   AlertTriangle,
   PlugZap,
@@ -156,6 +157,10 @@ export default function VmSourcesPage() {
   const [lastSuccessfulTestKey, setLastSuccessfulTestKey] = useState<
     string | null
   >(null);
+  const [connectionTestError, setConnectionTestError] = useState<string | null>(null);
+  const [sourceSaveError, setSourceSaveError] = useState<string | null>(null);
+  const sourceNameInputRef = useRef<HTMLInputElement | null>(null);
+  const endpointInputRef = useRef<HTMLInputElement | null>(null);
 
   // TanStack Table State
   const [sorting, setSorting] = useState<SortingState>([]);
@@ -181,7 +186,7 @@ export default function VmSourcesPage() {
     (source) => source.lastSyncAt && source.lastSyncAt !== "--",
   )?.lastSyncAt;
   const syncMeta = sources.length
-    ? `${sources.length} source${sources.length === 1 ? "" : "s"} configured · last sync ${latestSync ?? "not run"}`
+    ? `${sources.length} source${sources.length === 1 ? "" : "s"} configured · last sync ${latestSync ? formatDateTime(latestSync) : "not run"} (local time)`
     : "No vCenter sources configured";
   const getConnectionTestKey = useCallback(
     (data: typeof DEFAULT_SOURCE_FORM) =>
@@ -200,14 +205,21 @@ export default function VmSourcesPage() {
     Boolean(formData.password);
   const isConnectionVerified =
     !connectionFieldsChanged || lastSuccessfulTestKey === currentConnectionTestKey;
+  const sourceHasMissingRequiredFields =
+    !formData.name.trim() ||
+    !formData.endpoint.trim() ||
+    (!editingSourceId && (!formData.username.trim() || !formData.password));
+  const sourceSaveReason = sourceHasMissingRequiredFields
+    ? "Enter the required source details before saving."
+    : sourceSaveError || "Test the current endpoint and credentials before saving.";
 
   useEffect(() => {
     setHeader({
-      title: "vCenter Sources",
+      title: "vCenter Connections",
       breadcrumbs: [
         { label: "Workspace", href: "/dashboard" },
         { label: "Compute" },
-        { label: "vCenter Sources" },
+        { label: "vCenter Connections" },
       ],
     });
     return () => setHeader(null);
@@ -219,6 +231,8 @@ export default function VmSourcesPage() {
     setEditingSourceHasCredential(false);
     setOriginalEndpoint("");
     setLastSuccessfulTestKey(null);
+    setConnectionTestError(null);
+    setSourceSaveError(null);
   }, []);
   const openAddDialog = useCallback(() => {
     resetForm();
@@ -237,19 +251,32 @@ export default function VmSourcesPage() {
       notes: source.notes ?? "",
     });
     setLastSuccessfulTestKey(null);
+    setConnectionTestError(null);
+    setSourceSaveError(null);
     setAddOpen(true);
   }, []);
 
   const handleSave = useCallback(async () => {
+    setSourceSaveError(null);
+    if (sourceHasMissingRequiredFields) {
+      setSourceSaveError("Enter the required source details before saving.");
+      if (!formData.name.trim()) sourceNameInputRef.current?.focus();
+      else if (!formData.endpoint.trim()) endpointInputRef.current?.focus();
+      return;
+    }
     if (
       connectionFieldsChanged &&
       lastSuccessfulTestKey !== getConnectionTestKey(formData)
-    )
+    ) {
+      setSourceSaveError("Test the current endpoint and credentials before saving.");
       return toast.error("Please test connection before saving");
+    }
     setSaving(true);
     try {
       if (editingSourceId) {
-        await updateVmSource(editingSourceId, formData);
+        const { password, ...payloadWithoutPassword } = formData;
+        const payload = password ? formData : payloadWithoutPassword;
+        await updateVmSource(editingSourceId, payload);
         toast.success("vCenter source updated");
       } else {
         await createVmSource(formData);
@@ -259,6 +286,7 @@ export default function VmSourcesPage() {
       resetForm();
       void refetch();
     } catch {
+      setSourceSaveError("Could not save this source. Your entries are still here; try again.");
       toast.error("Failed to save source");
     } finally {
       setSaving(false);
@@ -268,14 +296,19 @@ export default function VmSourcesPage() {
     editingSourceId,
     lastSuccessfulTestKey,
     connectionFieldsChanged,
+    sourceHasMissingRequiredFields,
     getConnectionTestKey,
     resetForm,
     refetch,
   ]);
 
   const handleTestConnection = useCallback(async () => {
-    if (!formData.endpoint.trim())
+    if (!formData.endpoint.trim()) {
+      setConnectionTestError("Enter an endpoint before testing the connection.");
+      endpointInputRef.current?.focus();
       return toast.error("Endpoint is required for testing");
+    }
+    setConnectionTestError(null);
     setTestingConnection(true);
     try {
       const result = await testVmSourceConnection({
@@ -285,13 +318,16 @@ export default function VmSourcesPage() {
       });
       if (result.success) {
         setLastSuccessfulTestKey(getConnectionTestKey(formData));
+        setConnectionTestError(null);
         toast.success(result.message);
       } else {
         setLastSuccessfulTestKey(null);
+        setConnectionTestError(result.message);
         toast.error(result.message);
       }
     } catch {
       setLastSuccessfulTestKey(null);
+      setConnectionTestError("Connection test failed. Check the endpoint and credentials, then try again.");
       toast.error("Connection test failed");
     } finally {
       setTestingConnection(false);
@@ -451,7 +487,7 @@ export default function VmSourcesPage() {
           return (
             <InventoryRowActions
               recordLabel={source.name}
-              detailHref={`/dashboard/virtual-machines/sources/${source.id}`}
+              detailHref={`/dashboard/virtual-machines/sources/manage/${source.id}`}
               edit={{
                 allowed: canManageSources && !isArchived,
                 onSelect: () => openEditDialog(source),
@@ -523,54 +559,6 @@ export default function VmSourcesPage() {
       animate="visible"
       className="space-y-4 pt-0"
     >
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h2 className="text-sm font-medium text-muted-foreground flex items-center gap-2">
-            <Workflow className="h-3.5 w-3.5" />
-            Infrastructure Integration Sources
-          </h2>
-          <p className="text-xs text-muted-foreground">
-            Configure and monitor vCenter API connections
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-9 shadow-sm bg-card"
-            onClick={() => router.push("/dashboard/virtual-machines")}
-          >
-            <ArrowLeft className="h-4 w-4 mr-2" />
-            Back to VMs
-          </Button>
-          {canManageSources && (
-            <>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-9 shadow-sm bg-card"
-                onClick={openAddDialog}
-                disabled={syncingAll || isLoading}
-              >
-                <Plus className="h-4 w-4 mr-2" />
-                Add vCenter
-              </Button>
-              <Button
-                size="sm"
-                className="h-9 shadow-lg shadow-primary/20"
-                onClick={handleSyncAll}
-                disabled={syncingAll || isLoading}
-              >
-                <RefreshCw
-                  className={cn("h-4 w-4 mr-2", syncingAll && "animate-spin")}
-                />
-                {syncingAll ? "Syncing..." : "Sync All Sources"}
-              </Button>
-            </>
-          )}
-        </div>
-      </div>
-
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <SourceSummaryTile
           label="Sources"
@@ -604,8 +592,16 @@ export default function VmSourcesPage() {
       </div>
 
       <InventoryTableShell
-        title="Infrastructure Integration Sources"
+        title="Configured connections"
         description="Configure and monitor vCenter API connections"
+        primaryAction={
+          canManageSources ? (
+            <Button onClick={openAddDialog} disabled={syncingAll || isLoading}>
+              <Plus className="h-4 w-4" />
+              Add vCenter
+            </Button>
+          ) : undefined
+        }
         secondaryActions={
           <Button variant="outline" size="sm" onClick={() => router.push("/dashboard/virtual-machines")}>
             <ArrowLeft className="h-4 w-4 mr-2" />
@@ -670,7 +666,7 @@ export default function VmSourcesPage() {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="hidden overflow-x-auto xl:block">
           <Table className="min-w-[960px]">
             <TableHeader className="bg-transparent">
               {table.getHeaderGroups().map((headerGroup) => (
@@ -716,12 +712,38 @@ export default function VmSourcesPage() {
             </TableBody>
           </Table>
         </div>
+        <div className="space-y-3 p-3 xl:hidden" role="list" aria-label="vCenter sources">
+          {table.getRowModel().rows.map((row) => {
+            const source = row.original;
+            const actionCell = row.getVisibleCells().find((cell) => cell.column.id === "actions");
+            const isSyncing = syncingAll || syncingSourceIds.includes(source.id);
+            return (
+              <article key={row.id} role="listitem" className="space-y-3 rounded-xl border border-border/70 bg-card p-3 shadow-sm">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <Link href={`/dashboard/virtual-machines/sources/manage/${source.id}`} className="break-words font-semibold text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2">{source.name}</Link>
+                    <p className="mt-1 text-xs text-muted-foreground">vCenter {source.version || "Version not reported"}</p>
+                  </div>
+                  <SourceHealthBadge value={isSyncing ? "SYNCING" : source.status} />
+                </div>
+                <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border/60 pt-3 text-xs">
+                  <div className="col-span-2"><dt className="text-muted-foreground">Endpoint</dt><dd className="mt-0.5 break-all font-mono text-foreground">{source.endpoint}</dd></div>
+                  <div><dt className="text-muted-foreground">VMs discovered</dt><dd className="mt-0.5 font-medium text-foreground">{source.vmCount}</dd></div>
+                  <div><dt className="text-muted-foreground">Sync interval</dt><dd className="mt-0.5 font-medium text-foreground">Every {getIntervalString(source.syncInterval)}</dd></div>
+                  <div className="col-span-2"><dt className="text-muted-foreground">Last sync</dt><dd className="mt-0.5 text-foreground">{source.lastSyncAt ? formatDateTime(source.lastSyncAt) : "Not synced yet"}</dd></div>
+                  {source.lastSyncError ? <div className="col-span-2 rounded-lg border border-destructive/25 bg-destructive/5 p-2 text-destructive" role="status">Latest sync issue: {source.lastSyncError}</div> : null}
+                </dl>
+                {actionCell ? <div className="flex justify-end border-t border-border/60 pt-2">{flexRender(actionCell.column.columnDef.cell, actionCell.getContext())}</div> : null}
+              </article>
+            );
+          })}
+        </div>
       </Card>
       </InventoryTableShell>
 
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
-        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto rounded-2xl bg-card p-0">
-          <DialogHeader className="border-b border-border/70 bg-muted/20 px-5 py-4 sm:px-6 sm:py-5">
+        <DialogContent className="flex max-h-[90vh] flex-col overflow-hidden rounded-2xl bg-card p-0 max-w-2xl">
+          <DialogHeader className="shrink-0 border-b border-border/70 bg-muted/20 px-5 py-4 sm:px-6 sm:py-5">
             <DialogTitle>
               {editingSourceId ? "Edit vCenter Source" : "Add vCenter Source"}
             </DialogTitle>
@@ -731,35 +753,53 @@ export default function VmSourcesPage() {
                 : "Configure a new vCenter server connection for automated VM discovery."}
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-5 px-5 py-5 sm:px-6 sm:py-6">
+          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6">
             <div className="grid gap-4 md:grid-cols-2">
               <div className="space-y-1.5">
-                <Label required>Source Name</Label>
+                <Label htmlFor="vcenter-source-name" required>Source Name</Label>
                 <Input
+                  id="vcenter-source-name"
+                  ref={sourceNameInputRef}
+                  required
+                  aria-invalid={!formData.name.trim() && !!sourceSaveError}
                   value={formData.name}
                   onChange={(e) =>
-                    setFormData((c) => ({ ...c, name: e.target.value }))
+                    { setSourceSaveError(null); setFormData((c) => ({ ...c, name: e.target.value })); }
                   }
                 />
               </div>
               <div className="space-y-1.5">
-                <Label required>Endpoint</Label>
+                <Label htmlFor="vcenter-source-endpoint" required>Endpoint</Label>
                 <Input
+                  id="vcenter-source-endpoint"
+                  ref={endpointInputRef}
+                  required
                   value={formData.endpoint}
+                  aria-invalid={!!connectionTestError}
+                  aria-describedby={connectionTestError ? "vcenter-endpoint-error" : "source-connection-state"}
                   onChange={(e) =>
-                    setFormData((c) => ({ ...c, endpoint: e.target.value }))
+                    {
+                      setConnectionTestError(null);
+                      setSourceSaveError(null);
+                      setFormData((c) => ({ ...c, endpoint: e.target.value }));
+                    }
                   }
                 />
+                {connectionTestError && (
+                  <p id="vcenter-endpoint-error" className="text-xs text-destructive" role="alert">
+                    {connectionTestError}
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
-                <Label optional>Sync Interval</Label>
+                <Label htmlFor="vcenter-sync-interval" optional>Sync Interval</Label>
                 <Select
                   value={formData.syncInterval}
                   onValueChange={(val) =>
                     setFormData((c) => ({ ...c, syncInterval: val }))
                   }
                 >
-                  <SelectTrigger>
+                  <SelectTrigger id="vcenter-sync-interval">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -772,10 +812,12 @@ export default function VmSourcesPage() {
                 </Select>
               </div>
               <div className="space-y-1.5">
-                <Label {...(editingSourceId ? { optional: true } : { required: true })}>
+                <Label htmlFor="vcenter-source-username" {...(editingSourceId ? { optional: true } : { required: true })}>
                   Username
                 </Label>
                 <Input
+                  id="vcenter-source-username"
+                  required={!editingSourceId}
                   placeholder={
                     editingSourceId && editingSourceHasCredential
                       ? "Leave blank to preserve saved username"
@@ -783,16 +825,18 @@ export default function VmSourcesPage() {
                   }
                   value={formData.username}
                   onChange={(e) =>
-                    setFormData((c) => ({ ...c, username: e.target.value }))
+                    { setSourceSaveError(null); setFormData((c) => ({ ...c, username: e.target.value })); }
                   }
                 />
               </div>
               <div className="space-y-1.5">
-                <Label {...(editingSourceId ? { optional: true } : { required: true })}>
+                <Label htmlFor="vcenter-source-password" {...(editingSourceId ? { optional: true } : { required: true })}>
                   Password
                 </Label>
                 <Input
+                  id="vcenter-source-password"
                   type="password"
+                  required={!editingSourceId}
                   placeholder={
                     editingSourceId && editingSourceHasCredential
                       ? "Leave blank to preserve saved password"
@@ -800,7 +844,7 @@ export default function VmSourcesPage() {
                   }
                   value={formData.password}
                   onChange={(e) =>
-                    setFormData((c) => ({ ...c, password: e.target.value }))
+                    { setSourceSaveError(null); setFormData((c) => ({ ...c, password: e.target.value })); }
                   }
                 />
               </div>
@@ -824,7 +868,7 @@ export default function VmSourcesPage() {
                       ? "Connection Verified"
                       : "Connection Test Required"}
                   </div>
-                  <p className="mt-1 text-xs opacity-80">
+                  <p id="source-connection-state" className="mt-1 text-xs opacity-80">
                     {isConnectionVerified
                       ? connectionFieldsChanged
                         ? "Ready to save"
@@ -835,8 +879,9 @@ export default function VmSourcesPage() {
               </div>
 
               <div className="md:col-span-2 space-y-1.5">
-                <Label optional>Notes</Label>
+                <Label htmlFor="vcenter-source-notes" optional>Notes</Label>
                 <textarea
+                  id="vcenter-source-notes"
                   value={formData.notes}
                   onChange={(e) =>
                     setFormData((c) => ({ ...c, notes: e.target.value }))
@@ -846,9 +891,10 @@ export default function VmSourcesPage() {
               </div>
             </div>
 
-            <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="sticky bottom-0 -mx-5 flex flex-col-reverse gap-2 border-t border-border/70 bg-card/95 px-5 py-3 backdrop-blur sm:-mx-6 sm:flex-row sm:items-center sm:justify-between sm:px-6">
               <Button
                 variant="secondary"
+                type="button"
                 onClick={handleTestConnection}
                 disabled={saving || testingConnection}
               >
@@ -859,8 +905,16 @@ export default function VmSourcesPage() {
                 )}
                 Test
               </Button>
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-col items-stretch gap-2 sm:items-end">
+                {sourceSaveError && !isConnectionVerified ? <p className="max-w-sm text-xs text-destructive" role="alert">{sourceSaveError}</p> : null}
+                {!isConnectionVerified || sourceHasMissingRequiredFields ? (
+                  <p id="source-save-reason" className="max-w-sm text-xs text-warning" role="status">
+                    {sourceHasMissingRequiredFields ? sourceSaveReason : connectionTestError || sourceSaveReason}
+                  </p>
+                ) : null}
+                <div className="flex justify-end gap-2">
                 <Button
+                  type="button"
                   variant="ghost"
                   onClick={() => {
                     setAddOpen(false);
@@ -871,9 +925,11 @@ export default function VmSourcesPage() {
                   Cancel
                 </Button>
                 <Button
+                  type="button"
                   onClick={handleSave}
+                  aria-describedby={isConnectionVerified && !sourceHasMissingRequiredFields ? "source-connection-state" : "source-connection-state source-save-reason"}
                   disabled={
-                    saving || testingConnection || !isConnectionVerified
+                    saving || testingConnection || !isConnectionVerified || sourceHasMissingRequiredFields
                   }
                 >
                   {saving ? (
@@ -881,6 +937,7 @@ export default function VmSourcesPage() {
                   ) : null}
                   Save
                 </Button>
+                </div>
               </div>
             </div>
           </div>

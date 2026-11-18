@@ -1,6 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
+import Link from "next/link";
+import { Button } from "@/components/ui/button";
 import { usePageHeader } from "@/contexts/PageHeaderContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -68,6 +78,7 @@ import {
   type HardwareSpecGroup,
 } from "@/lib/asset-specs";
 import { getAssetTypeLabel, type AssetType } from "@/lib/asset-presentation";
+import { getDatabaseStatusLabel } from "@/lib/inventory-presentation";
 import {
   Dialog,
   DialogContent,
@@ -155,6 +166,14 @@ interface Asset {
   parentId?: string | null;
   parent?: { id: string; name: string; type: AssetType } | null;
   children?: { id: string; name: string; type: AssetType }[];
+  hostedDatabases?: Array<{
+    id: string;
+    name: string;
+    engine: string;
+    environment: string | null;
+    status: string | null;
+  }>;
+  _count?: { hostedDatabases: number };
   componentLinks?: Array<{
     componentId: string;
     relationType: string;
@@ -425,16 +444,45 @@ function getApiBase() {
 function AttachmentsSection({
   assetId,
   initialAttachments,
+  failedUploads,
+  setFailedUploads,
+  uploadRequestKeys,
 }: {
   assetId: string;
   initialAttachments: AssetAttachment[];
+  failedUploads: File[];
+  setFailedUploads: Dispatch<SetStateAction<File[]>>;
+  uploadRequestKeys: WeakMap<File, string>;
 }) {
   const queryClient = useQueryClient();
   const [uploading, setUploading] = useState(false);
+  const uploadInProgressRef = useRef(false);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const photoLightboxRef = useRef<HTMLDivElement | null>(null);
+  const photoCloseButtonRef = useRef<HTMLButtonElement | null>(null);
+  const photoOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const lightboxWasOpenRef = useRef(false);
+  const isLightboxOpen = lightboxIndex !== null;
   const [selectedAlbum, setSelectedAlbum] = useState<string | null>(null);
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [newAlbumName, setNewAlbumName] = useState("");
+
+  useEffect(() => {
+    if (isLightboxOpen) {
+      photoCloseButtonRef.current?.focus({ preventScroll: true });
+      lightboxWasOpenRef.current = true;
+      return;
+    }
+    if (lightboxWasOpenRef.current) {
+      if (photoOpenerRef.current?.isConnected) {
+        photoOpenerRef.current.focus({ preventScroll: true });
+      } else {
+        document.getElementById("main-content")?.focus({ preventScroll: true });
+      }
+      lightboxWasOpenRef.current = false;
+    }
+    photoOpenerRef.current = null;
+  }, [isLightboxOpen]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const parseAlbumAndName = (filename: string) => {
@@ -472,52 +520,63 @@ function AttachmentsSection({
     return parsedPhotos.filter((p) => p.album === selectedAlbum);
   }, [parsedPhotos, selectedAlbum]);
 
-  const handleUpload = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+  const uploadPreparedFiles = async (files: File[]) => {
+    if (files.length === 0 || uploadInProgressRef.current) return;
+    uploadInProgressRef.current = true;
     setUploading(true);
     try {
-      const uploadPromises = Array.from(files).map(async (file) => {
-        let finalFile = file;
-        const isImg = file.type.startsWith("image/");
-
-        if (isImg) {
-          if (showCreateForm && newAlbumName.trim()) {
-            const albumPrefix = `[${newAlbumName.trim()}] `;
-            finalFile = new File([file], `${albumPrefix}${file.name}`, {
-              type: file.type,
-            });
-          } else if (selectedAlbum) {
-            const albumPrefix = `[${selectedAlbum}] `;
-            finalFile = new File([file], `${albumPrefix}${file.name}`, {
-              type: file.type,
-            });
-          }
-        }
-
+      const outcomes = await Promise.allSettled(files.map(async (file) => {
         const formData = new FormData();
-        formData.append("file", finalFile);
-
-        return api.post(`/assets/${assetId}/attachments`, formData, {
-          headers: { "Content-Type": "multipart/form-data" },
+        formData.append("file", file);
+        let idempotencyKey = uploadRequestKeys.get(file);
+        if (!idempotencyKey) {
+          idempotencyKey = crypto.randomUUID();
+          uploadRequestKeys.set(file, idempotencyKey);
+        }
+        await api.post(`/assets/${assetId}/attachments`, formData, {
+          headers: {
+            "Content-Type": "multipart/form-data",
+            "Idempotency-Key": idempotencyKey,
+          },
         });
-      });
+      }));
+      const successfulFiles = files.filter((_, index) => outcomes[index].status === "fulfilled");
+      const unsuccessfulFiles = files.filter((_, index) => outcomes[index].status === "rejected");
+      const attemptedKeys = new Set(files.map((file) => `${file.name}:${file.size}:${file.lastModified}`));
+      setFailedUploads((previous) => [
+        ...previous.filter((file) => !attemptedKeys.has(`${file.name}:${file.size}:${file.lastModified}`)),
+        ...unsuccessfulFiles.filter((file) => !previous.some((item) => `${item.name}:${item.size}:${item.lastModified}` === `${file.name}:${file.size}:${file.lastModified}`)),
+      ]);
 
-      await Promise.all(uploadPromises);
-      queryClient.invalidateQueries({ queryKey: ["asset", assetId] });
-      toast.success("Files uploaded successfully");
-
-      if (showCreateForm && newAlbumName.trim()) {
-        setSelectedAlbum(newAlbumName.trim());
+      if (successfulFiles.length > 0) {
+        void queryClient.invalidateQueries({ queryKey: ["asset", assetId] });
+        toast.success(`${successfulFiles.length} file${successfulFiles.length === 1 ? "" : "s"} uploaded successfully`);
+        if (showCreateForm && newAlbumName.trim()) setSelectedAlbum(newAlbumName.trim());
+        setNewAlbumName("");
+        setShowCreateForm(false);
       }
-      setNewAlbumName("");
-      setShowCreateForm(false);
-    } catch {
-      toast.error("Failed to upload one or more files");
+      if (unsuccessfulFiles.length > 0) {
+        toast.error(`${unsuccessfulFiles.length} file${unsuccessfulFiles.length === 1 ? "" : "s"} failed. Retry the failed files below.`);
+      }
+
     } finally {
+      uploadInProgressRef.current = false;
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
+
+  const prepareAndUpload = (fileList: FileList | null) => {
+    if (!fileList?.length) return;
+    const album = showCreateForm && newAlbumName.trim() ? newAlbumName.trim() : selectedAlbum;
+    const prepared = Array.from(fileList).map((file) => {
+      if (!album || !file.type.startsWith("image/")) return file;
+      return new File([file], `[${album}] ${file.name}`, { type: file.type, lastModified: file.lastModified });
+    });
+    void uploadPreparedFiles(prepared);
+  };
+
+  const retryFailedUploads = () => void uploadPreparedFiles(failedUploads);
 
   const handleDelete = async (id: string) => {
     if (!window.confirm("Are you sure you want to delete this attachment?"))
@@ -561,6 +620,20 @@ function AttachmentsSection({
 
   return (
     <div className="space-y-8">
+      {failedUploads.length > 0 && (
+        <div role="status" className="flex flex-col gap-3 rounded-xl border border-warning/30 bg-warning/5 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="text-sm font-semibold">{failedUploads.length} attachment{failedUploads.length === 1 ? "" : "s"} still need upload</p>
+            <p className="mt-1 text-xs text-muted-foreground">Completed uploads are already saved. Retry only the files listed here.</p>
+            <ul className="mt-2 list-inside list-disc text-xs text-muted-foreground">
+              {failedUploads.map((file) => <li key={`${file.name}:${file.size}:${file.lastModified}`}>{file.name}</li>)}
+            </ul>
+          </div>
+          <Button type="button" variant="outline" onClick={retryFailedUploads} disabled={uploading}>
+            {uploading ? "Uploading…" : "Retry failed uploads"}
+          </Button>
+        </div>
+      )}
       {/* ── Photos Gallery (LINE Album Style) ── */}
       <section className="space-y-4">
         {selectedAlbum === null ? (
@@ -590,13 +663,17 @@ function AttachmentsSection({
                   </button>
                 ) : (
                   <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      placeholder="Album Name"
-                      value={newAlbumName}
-                      onChange={(e) => setNewAlbumName(e.target.value)}
-                      className="rounded-xl border border-border/80 bg-background/50 px-3 py-1.5 text-xs text-foreground placeholder-muted-foreground focus:border-primary/45 focus:outline-none max-w-[160px] sm:max-w-[200px]"
-                    />
+                    <div className="flex flex-col gap-1">
+                      <label htmlFor="photo-album-name" className="text-[11px] font-semibold text-muted-foreground">Album name</label>
+                      <input
+                        id="photo-album-name"
+                        type="text"
+                        placeholder="e.g. Chassis Front"
+                        value={newAlbumName}
+                        onChange={(e) => setNewAlbumName(e.target.value)}
+                        className="rounded-xl border border-border/80 bg-background/50 px-3 py-1.5 text-xs text-foreground placeholder-muted-foreground focus:border-primary/45 focus:outline-none max-w-[160px] sm:max-w-[200px]"
+                      />
+                    </div>
                     <button
                       onClick={() => fileInputRef.current?.click()}
                       disabled={uploading || !newAlbumName.trim()}
@@ -659,13 +736,17 @@ function AttachmentsSection({
                       </p>
                     </div>
                     <div className="flex flex-col sm:flex-row items-center gap-2 justify-center">
-                      <input
-                        type="text"
-                        placeholder="Album Name (e.g. Chassis Front)"
-                        value={newAlbumName}
-                        onChange={(e) => setNewAlbumName(e.target.value)}
-                        className="rounded-xl border border-border/80 bg-background/50 px-3 py-1.5 text-xs text-foreground placeholder-muted-foreground focus:border-primary/45 focus:outline-none w-full sm:max-w-[200px]"
-                      />
+                      <div className="flex w-full flex-col gap-1 sm:w-auto">
+                        <label htmlFor="photo-album-name" className="text-left text-[11px] font-semibold text-muted-foreground">Album name</label>
+                        <input
+                          id="photo-album-name"
+                          type="text"
+                          placeholder="e.g. Chassis Front"
+                          value={newAlbumName}
+                          onChange={(e) => setNewAlbumName(e.target.value)}
+                          className="rounded-xl border border-border/80 bg-background/50 px-3 py-1.5 text-xs text-foreground placeholder-muted-foreground focus:border-primary/45 focus:outline-none w-full sm:max-w-[200px]"
+                        />
+                      </div>
                       <div className="flex items-center gap-2 w-full sm:w-auto justify-center">
                         <button
                           onClick={() => fileInputRef.current?.click()}
@@ -702,11 +783,13 @@ function AttachmentsSection({
                   );
                   const coverPhoto = albumPhotos[0];
                   return (
-                    <motion.div
+                    <motion.button
                       key={albumName}
+                      type="button"
                       whileHover={{ y: -4 }}
                       onClick={() => setSelectedAlbum(albumName)}
-                      className="group relative aspect-square cursor-pointer overflow-hidden rounded-2xl border border-border/60 bg-muted/20 shadow-sm transition-all hover:border-primary/45 hover:shadow-md"
+                      aria-label={`Open ${albumName} album, ${albumPhotos.length} ${albumPhotos.length === 1 ? "photo" : "photos"}`}
+                      className="group relative aspect-square w-full cursor-pointer overflow-hidden rounded-2xl border border-border/60 bg-muted/20 p-0 text-left shadow-sm transition-all hover:border-primary/45 hover:shadow-md"
                     >
                       {coverPhoto ? (
                         /* eslint-disable-next-line @next/next/no-img-element */
@@ -731,7 +814,7 @@ function AttachmentsSection({
                           {albumPhotos.length === 1 ? "photo" : "photos"}
                         </p>
                       </div>
-                    </motion.div>
+                    </motion.button>
                   );
                 })}
               </div>
@@ -796,23 +879,33 @@ function AttachmentsSection({
                       whileHover={{ y: -2 }}
                       className="group relative aspect-square cursor-zoom-in overflow-hidden rounded-xl border border-border/60 bg-muted/30 shadow-sm transition-all hover:border-primary/40 hover:shadow-md"
                     >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={getUrl(photo.storedPath)}
-                        alt={photo.displayName}
-                        onClick={() => setLightboxIndex(idx)}
-                        className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-110"
-                      />
+                      <button
+                        type="button"
+                        aria-label={`View photo ${photo.displayName}`}
+                        onClick={(event) => {
+                          photoOpenerRef.current = event.currentTarget;
+                          setLightboxIndex(idx);
+                        }}
+                        className="absolute inset-0 z-0 h-full w-full cursor-zoom-in p-0"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={getUrl(photo.storedPath)}
+                          alt=""
+                          className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-110"
+                        />
+                      </button>
                       <div
-                        className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 transition-opacity group-hover:opacity-100"
-                        onClick={() => setLightboxIndex(idx)}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 z-[1] bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 transition-opacity group-hover:opacity-100"
                       >
                         <div className="absolute bottom-2 left-2 right-2 truncate text-[10px] font-medium text-white">
                           {photo.displayName}
                         </div>
                       </div>
-                      <div className="absolute right-2 top-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <div className="absolute right-2 top-2 z-10 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                         <button
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             void handleDownload(
@@ -821,17 +914,20 @@ function AttachmentsSection({
                             );
                           }}
                           className="flex h-6 w-6 items-center justify-center rounded-lg bg-black/60 text-white backdrop-blur-sm transition-all hover:bg-black/85"
-                          title="Download"
+                          aria-label={`Download photo ${photo.displayName}`}
+                          title={`Download ${photo.displayName}`}
                         >
                           <Download className="h-3 w-3" />
                         </button>
                         <button
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             void handleDelete(photo.id);
                           }}
                           className="flex h-6 w-6 items-center justify-center rounded-lg bg-destructive/80 text-white backdrop-blur-sm transition-all hover:bg-destructive"
-                          title="Delete"
+                          aria-label={`Delete photo ${photo.displayName}`}
+                          title={`Delete ${photo.displayName}`}
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -935,6 +1031,40 @@ function AttachmentsSection({
       <AnimatePresence>
         {lightboxIndex !== null && activePhotos[lightboxIndex] && (
           <motion.div
+            ref={photoLightboxRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="asset-photo-lightbox-title"
+            tabIndex={-1}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setLightboxIndex(null);
+                return;
+              }
+              if (event.key === "ArrowLeft" && activePhotos.length > 1) {
+                event.preventDefault();
+                setLightboxIndex((lightboxIndex - 1 + activePhotos.length) % activePhotos.length);
+                return;
+              }
+              if (event.key === "ArrowRight" && activePhotos.length > 1) {
+                event.preventDefault();
+                setLightboxIndex((lightboxIndex + 1) % activePhotos.length);
+                return;
+              }
+              if (event.key === "Tab") {
+                const controls = Array.from(photoLightboxRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), a[href]') ?? []);
+                const first = controls[0];
+                const last = controls[controls.length - 1];
+                if (first && last && event.shiftKey && (document.activeElement === first || !photoLightboxRef.current?.contains(document.activeElement))) {
+                  event.preventDefault();
+                  last.focus();
+                } else if (first && last && !event.shiftKey && (document.activeElement === last || !photoLightboxRef.current?.contains(document.activeElement))) {
+                  event.preventDefault();
+                  first.focus();
+                }
+              }
+            }}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -942,7 +1072,7 @@ function AttachmentsSection({
           >
             <div className="absolute top-0 left-0 right-0 p-4 flex items-center justify-between bg-gradient-to-b from-black/60 to-transparent text-white z-10">
               <div className="flex flex-col">
-                <span className="text-sm font-bold tracking-tight">
+                <span id="asset-photo-lightbox-title" className="text-sm font-bold tracking-tight">
                   {activePhotos[lightboxIndex].displayName ||
                     activePhotos[lightboxIndex].filename}
                 </span>
@@ -953,6 +1083,7 @@ function AttachmentsSection({
               </div>
               <div className="flex items-center gap-2">
                 <button
+                  type="button"
                   onClick={() =>
                     void handleDownload(
                       activePhotos[lightboxIndex].id,
@@ -961,12 +1092,17 @@ function AttachmentsSection({
                     )
                   }
                   className="h-10 w-10 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 transition-colors text-white"
-                  title="Download"
+                  aria-label={`Download ${activePhotos[lightboxIndex].displayName || activePhotos[lightboxIndex].filename}`}
+                  title="Download photo"
                 >
                   <Download className="h-5 w-5" />
                 </button>
                 <button
+                  ref={photoCloseButtonRef}
+                  type="button"
                   onClick={() => setLightboxIndex(null)}
+                  aria-label="Close photo preview"
+                  title="Close photo preview"
                   className="h-10 w-10 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 transition-colors"
                 >
                   <X className="h-5 w-5" />
@@ -983,13 +1119,14 @@ function AttachmentsSection({
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={getUrl(activePhotos[lightboxIndex].storedPath)}
-                alt="Full preview"
+                alt={activePhotos[lightboxIndex].displayName || activePhotos[lightboxIndex].filename}
                 className="max-h-full max-w-full rounded-lg object-contain shadow-2xl shadow-primary/20 border border-white/10"
               />
 
               {activePhotos.length > 1 && (
                 <>
                   <button
+                    type="button"
                     onClick={() =>
                       setLightboxIndex(
                         (lightboxIndex - 1 + activePhotos.length) %
@@ -997,16 +1134,21 @@ function AttachmentsSection({
                       )
                     }
                     className="absolute left-0 sm:-left-12 h-12 w-12 flex items-center justify-center rounded-full bg-white/5 hover:bg-white/10 text-white transition-all"
+                    aria-label="Previous photo"
+                    title="Previous photo"
                   >
                     <ChevronRight className="h-6 w-6 rotate-180" />
                   </button>
                   <button
+                    type="button"
                     onClick={() =>
                       setLightboxIndex(
                         (lightboxIndex + 1) % activePhotos.length,
                       )
                     }
                     className="absolute right-0 sm:-right-12 h-12 w-12 flex items-center justify-center rounded-full bg-white/5 hover:bg-white/10 text-white transition-all"
+                    aria-label="Next photo"
+                    title="Next photo"
                   >
                     <ChevronRight className="h-6 w-6" />
                   </button>
@@ -1030,7 +1172,7 @@ function AttachmentsSection({
       <input
         type="file"
         ref={fileInputRef}
-        onChange={(e) => handleUpload(e.target.files)}
+        onChange={(e) => prepareAndUpload(e.target.files)}
         className="hidden"
         aria-hidden="true"
         multiple
@@ -1216,44 +1358,58 @@ function NotesSection({
               <div className="flex items-center justify-between border-b border-border/40 pb-2">
                 <div className="flex items-center gap-1">
                   <button
+                    type="button"
                     onClick={() => insertMarkdown("bold", "full-note-input")}
+                    aria-label="Bold text"
                     className="p-1.5 hover:bg-muted rounded text-muted-foreground hover:text-foreground"
                   >
                     <Bold className="h-3.5 w-3.5" />
                   </button>
                   <button
+                    type="button"
                     onClick={() => insertMarkdown("italic", "full-note-input")}
+                    aria-label="Italic text"
                     className="p-1.5 hover:bg-muted rounded text-muted-foreground hover:text-foreground"
                   >
                     <Italic className="h-3.5 w-3.5" />
                   </button>
                   <button
+                    type="button"
                     onClick={() => insertMarkdown("h2", "full-note-input")}
+                    aria-label="Insert heading"
                     className="p-1.5 hover:bg-muted rounded text-muted-foreground hover:text-foreground"
                   >
                     <Type className="h-3.5 w-3.5" />
                   </button>
                   <div className="w-px h-4 bg-border/50 mx-1" />
                   <button
+                    type="button"
                     onClick={() => insertMarkdown("ul", "full-note-input")}
+                    aria-label="Insert bulleted list"
                     className="p-1.5 hover:bg-muted rounded text-muted-foreground hover:text-foreground"
                   >
                     <List className="h-3.5 w-3.5" />
                   </button>
                   <button
+                    type="button"
                     onClick={() => insertMarkdown("ol", "full-note-input")}
+                    aria-label="Insert numbered list"
                     className="p-1.5 hover:bg-muted rounded text-muted-foreground hover:text-foreground"
                   >
                     <ListOrdered className="h-3.5 w-3.5" />
                   </button>
                   <button
+                    type="button"
                     onClick={() => insertMarkdown("quote", "full-note-input")}
+                    aria-label="Insert quote"
                     className="p-1.5 hover:bg-muted rounded text-muted-foreground hover:text-foreground"
                   >
                     <Quote className="h-3.5 w-3.5" />
                   </button>
                   <button
+                    type="button"
                     onClick={() => insertMarkdown("link", "full-note-input")}
+                    aria-label="Insert link"
                     className="p-1.5 hover:bg-muted rounded text-muted-foreground hover:text-foreground"
                   >
                     <LinkIcon className="h-3.5 w-3.5" />
@@ -1261,6 +1417,7 @@ function NotesSection({
                 </div>
                 <div className="flex bg-muted/50 p-0.5 rounded-lg">
                   <button
+                    type="button"
                     onClick={() => setPreviewMode(false)}
                     className={cn(
                       "px-3 py-1 text-[11px] font-bold rounded-md transition-all",
@@ -1272,6 +1429,7 @@ function NotesSection({
                     Write
                   </button>
                   <button
+                    type="button"
                     onClick={() => setPreviewMode(true)}
                     className={cn(
                       "px-3 py-1 text-[11px] font-bold rounded-md transition-all",
@@ -1298,6 +1456,8 @@ function NotesSection({
                   )}
                 </div>
               ) : (
+                <>
+                <label htmlFor="full-note-input" className="sr-only">Operational log content</label>
                 <textarea
                   id="full-note-input"
                   value={newContent}
@@ -1305,6 +1465,7 @@ function NotesSection({
                   placeholder="Type your notes here using Markdown..."
                   className="flex-1 w-full resize-none bg-transparent text-sm focus:outline-none leading-relaxed"
                 />
+                </>
               )}
             </div>
             <DialogFooter className="p-4 bg-muted/30 border-t border-border/40 flex items-center justify-between sm:justify-between">
@@ -1313,12 +1474,14 @@ function NotesSection({
               </span>
               <div className="flex gap-2">
                 <button
+                  type="button"
                   onClick={() => setNewContent("")}
                   className="px-4 py-2 text-xs font-semibold text-muted-foreground hover:bg-muted rounded-xl transition-all"
                 >
                   Clear
                 </button>
                 <button
+                  type="button"
                   onClick={async () => {
                     if (await handleAdd())
                       (
@@ -1344,30 +1507,39 @@ function NotesSection({
       <div className="glass-card p-4 space-y-3">
         <div className="flex items-center gap-2 mb-1">
           <button
+            type="button"
             onClick={() => insertMarkdown("bold", "mini-note-input")}
+            aria-label="Bold text"
             className="p-1 hover:bg-muted rounded text-muted-foreground"
           >
             <Bold className="h-3 w-3" />
           </button>
           <button
+            type="button"
             onClick={() => insertMarkdown("italic", "mini-note-input")}
+            aria-label="Italic text"
             className="p-1 hover:bg-muted rounded text-muted-foreground"
           >
             <Italic className="h-3 w-3" />
           </button>
           <button
+            type="button"
             onClick={() => insertMarkdown("h2", "mini-note-input")}
+            aria-label="Insert heading"
             className="p-1 hover:bg-muted rounded text-muted-foreground"
           >
             <Type className="h-3 w-3" />
           </button>
           <button
+            type="button"
             onClick={() => insertMarkdown("ul", "mini-note-input")}
+            aria-label="Insert bulleted list"
             className="p-1 hover:bg-muted rounded text-muted-foreground"
           >
             <List className="h-3 w-3" />
           </button>
         </div>
+        <label htmlFor="mini-note-input" className="sr-only">Operational note content</label>
         <textarea
           id="mini-note-input"
           value={newContent}
@@ -1387,6 +1559,7 @@ function NotesSection({
             Ctrl+Enter to submit
           </span>
           <button
+            type="button"
             onClick={() => void handleAdd()}
             disabled={submitting || !newContent.trim()}
             className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground transition-all hover:bg-primary/90 disabled:opacity-40"
@@ -1475,14 +1648,17 @@ function NotesSection({
                   <div className="space-y-3">
                     <div className="flex items-center gap-1 mb-1">
                       <button
+                        type="button"
                         onClick={() =>
                           insertMarkdown("bold", `edit-input-${note.id}`, true)
                         }
+                        aria-label="Bold text"
                         className="p-1 hover:bg-muted rounded text-muted-foreground"
                       >
                         <Bold className="h-3 w-3" />
                       </button>
                       <button
+                        type="button"
                         onClick={() =>
                           insertMarkdown(
                             "italic",
@@ -1490,14 +1666,17 @@ function NotesSection({
                             true,
                           )
                         }
+                        aria-label="Italic text"
                         className="p-1 hover:bg-muted rounded text-muted-foreground"
                       >
                         <Italic className="h-3 w-3" />
                       </button>
                       <button
+                        type="button"
                         onClick={() =>
                           insertMarkdown("h2", `edit-input-${note.id}`, true)
                         }
+                        aria-label="Insert heading"
                         className="p-1 hover:bg-muted rounded text-muted-foreground"
                       >
                         <Type className="h-3 w-3" />
@@ -1762,6 +1941,8 @@ export default function AssetDetailsPage() {
   >({});
   const [openAccordion, setOpenAccordion] = useState<string | null>(null);
   const [editOpen, setEditOpen] = useState(false);
+  const [failedUploads, setFailedUploads] = useState<File[]>([]);
+  const [uploadRequestKeys] = useState(() => new WeakMap<File, string>());
   const editRequestedRef = useRef(false);
 
   const handleRevealPassword = async (credId: string) => {
@@ -1990,9 +2171,9 @@ export default function AssetDetailsPage() {
               <div className="space-y-2 min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h1 className="text-2xl font-bold tracking-tight text-foreground truncate max-w-[400px]">
-                      {asset.name}
-                    </h1>
+                    <h2 className="text-2xl font-bold tracking-tight text-foreground">
+                      Asset identity
+                    </h2>
                     <RecordStatusBadge value={asset.status} />
                   </div>
                 </div>
@@ -2372,12 +2553,15 @@ export default function AssetDetailsPage() {
                                           {addr}
                                         </span>
                                         <button
+                                          type="button"
                                           onClick={() => {
                                             navigator.clipboard.writeText(addr);
                                             toast.success(
                                               "Copied to clipboard",
                                             );
                                           }}
+                                          aria-label={`Copy network address ${addr}`}
+                                          title={`Copy ${addr}`}
                                           className="p-1 rounded hover:bg-muted opacity-0 group-hover/item:opacity-100 transition-opacity"
                                         >
                                           <Copy className="h-3 w-3" />
@@ -2545,6 +2729,44 @@ export default function AssetDetailsPage() {
             )}
 
             {/* Relations Section */}
+            {!!(asset._count?.hostedDatabases ?? asset.hostedDatabases?.length) && (
+              <section className="space-y-4">
+                <div className="flex items-center gap-2 px-1">
+                  <Database className="h-4 w-4 text-primary" />
+                  <h2 className="text-sm font-bold tracking-tight text-foreground">
+                    Hosted Databases ({asset._count?.hostedDatabases ?? asset.hostedDatabases?.length})
+                  </h2>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {(asset.hostedDatabases ?? []).map((database) => (
+                    <Link
+                      key={database.id}
+                      href={`/dashboard/databases/${database.id}`}
+                      className="glass-card flex items-center justify-between gap-3 p-4 transition hover:border-primary/40"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold">{database.name}</div>
+                        <div className="mt-1 text-xs text-muted-foreground">
+                          {database.engine} · {database.environment ?? "Environment unknown"}
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        {getDatabaseStatusLabel(database.status)}
+                      </span>
+                    </Link>
+                  ))}
+                </div>
+                {(asset._count?.hostedDatabases ?? 0) > (asset.hostedDatabases?.length ?? 0) && (
+                  <Link
+                    href={`/dashboard/databases?hostAssetId=${encodeURIComponent(asset.id)}&hostLabel=${encodeURIComponent(asset.name)}`}
+                    className="inline-flex min-h-10 items-center text-sm font-semibold text-primary underline-offset-4 hover:underline"
+                  >
+                    View all {asset._count?.hostedDatabases} hosted databases
+                  </Link>
+                )}
+              </section>
+            )}
+
             {(asset.parent ||
               (asset.children && asset.children.length > 0)) && (
               <section className="space-y-4">
@@ -2619,6 +2841,9 @@ export default function AssetDetailsPage() {
             <AttachmentsSection
               assetId={assetId}
               initialAttachments={asset.attachments ?? []}
+              failedUploads={failedUploads}
+              setFailedUploads={setFailedUploads}
+              uploadRequestKeys={uploadRequestKeys}
             />
           </div>
 

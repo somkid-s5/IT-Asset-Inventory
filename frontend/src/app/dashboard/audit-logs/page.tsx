@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   Activity,
@@ -21,6 +20,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import api from "@/services/api";
 import { fadeInUp } from "@/lib/animations";
 import { AccessDenied } from "@/components/access-denied";
+import { PageLoading } from "@/components/PageLoading";
 import { EmptyState } from "@/components/EmptyState";
 import {
   InventoryPagination,
@@ -98,9 +98,18 @@ const ACTION_OPTIONS = [
   "CREATE_ASSET",
   "UPDATE_ASSET",
   "DELETE_ASSET",
+  "ARCHIVE_ASSET",
+  "RESTORE_ASSET",
   "CREATE_DATABASE",
   "UPDATE_DATABASE",
   "DELETE_DATABASE",
+  "ARCHIVE_DATABASE",
+  "RESTORE_DATABASE",
+  "CREATE_VM",
+  "UPDATE_VM",
+  "ARCHIVE_VM",
+  "RESTORE_VM",
+  "VCENTER_SYNC",
 ] as const;
 
 function formatAction(action: string) {
@@ -110,7 +119,6 @@ function formatAction(action: string) {
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(" ");
 }
-
 
 function actionClasses(action: string) {
   if (action.includes("DELETE"))
@@ -278,9 +286,8 @@ function SummaryTile({
 }
 
 export default function AuditLogsPage() {
-  const router = useRouter();
   const { setHeader } = usePageHeader();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(20);
   const [search, setSearch] = useState("");
@@ -350,10 +357,6 @@ export default function AuditLogsPage() {
   });
 
   useEffect(() => {
-    if (user && user.role !== "ADMIN") router.replace("/dashboard");
-  }, [user, router]);
-
-  useEffect(() => {
     setHeader({
       title: "Audit Logs",
       breadcrumbs: [
@@ -416,6 +419,7 @@ export default function AuditLogsPage() {
     </div>
   );
 
+  if (authLoading) return <PageLoading />;
   if (!user || user.role !== "ADMIN") return <AccessDenied />;
 
   return (
@@ -425,7 +429,7 @@ export default function AuditLogsPage() {
       animate="visible"
       className="space-y-5 pb-8"
     >
-        <div className="flex flex-wrap items-end justify-between gap-3">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="flex items-center gap-2 text-xl font-black tracking-tight sm:text-2xl">
             <Activity className="h-5 w-5 text-primary" />
@@ -449,84 +453,87 @@ export default function AuditLogsPage() {
 
       <Card className="overflow-hidden rounded-2xl border border-border/60 bg-card p-0 shadow-sm">
         <div className="flex flex-col gap-3 border-b border-border/60 bg-muted/30 p-3 sm:p-4">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-              <div className="relative w-full lg:max-w-md">
-                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  placeholder="Search logs by user, action, or details..."
-                  value={search}
-                  onChange={(event) => {
-                    setSearch(event.target.value);
-                    setPage(1);
-                  }}
-                  className="h-9 rounded-xl border-border/60 bg-card pl-9 pr-9 text-xs"
-                />
-                {search && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="Clear search"
-                    onClick={clearSearch}
-                    className="absolute right-1 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                  >
-                    <X />
-                  </Button>
-                )}
-              </div>
-              <p className="text-[11px] font-semibold text-muted-foreground">
-                {meta.total.toLocaleString()} matching events ·{" "}
-                {summary?.scope ?? "server dataset"}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="flex flex-col gap-1 text-[11px] font-semibold text-muted-foreground">
-                Action
-                <select
-                  aria-label="Filter by action"
-                  value={action}
-                  onChange={(event) => {
-                    setAction(event.target.value);
-                    setPage(1);
-                  }}
-                  className="h-8 min-w-44 rounded-lg border border-border bg-card px-2 text-xs text-foreground"
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="relative w-full lg:max-w-md">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                placeholder="Search logs by user, action, or details..."
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setPage(1);
+                }}
+                className="h-9 rounded-xl border-border/60 bg-card pl-9 pr-9 text-xs"
+              />
+              {search && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Clear search"
+                  onClick={clearSearch}
+                  className="absolute right-1 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                 >
-                  <option value="">All actions</option>
-                  {ACTION_OPTIONS.map((option) => (
-                    <option key={option} value={option}>
-                      {formatAction(option)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 text-[11px] font-semibold text-muted-foreground">
-                From
-                <Input
-                  aria-label="Audit date from"
-                  type="date"
-                  value={from}
-                  onChange={(event) => {
-                    setFrom(event.target.value);
-                    setPage(1);
-                  }}
-                  className="h-8 w-36 bg-card text-xs"
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-[11px] font-semibold text-muted-foreground">
-                To
-                <Input
-                  aria-label="Audit date to"
-                  type="date"
-                  value={to}
-                  onChange={(event) => {
-                    setTo(event.target.value);
-                    setPage(1);
-                  }}
-                  className="h-8 w-36 bg-card text-xs"
-                />
-              </label>
+                  <X />
+                </Button>
+              )}
             </div>
+            <p className="text-[11px] font-semibold text-muted-foreground">
+              {meta.total.toLocaleString()} matching events ·{" "}
+              {summary?.scope ?? "server dataset"}
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              Event times are shown in your browser’s local time zone.
+            </p>
           </div>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="flex flex-col gap-1 text-[11px] font-semibold text-muted-foreground">
+              Action
+              <select
+                aria-label="Filter by action"
+                value={action}
+                onChange={(event) => {
+                  setAction(event.target.value);
+                  setPage(1);
+                }}
+                className="h-8 min-w-44 rounded-lg border border-border bg-card px-2 text-xs text-foreground"
+              >
+                <option value="">All actions</option>
+                {ACTION_OPTIONS.map((option) => (
+                  <option key={option} value={option}>
+                    {formatAction(option)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-[11px] font-semibold text-muted-foreground">
+              From
+              <Input
+                aria-label="Audit date from"
+                type="date"
+                value={from}
+                onChange={(event) => {
+                  setFrom(event.target.value);
+                  setPage(1);
+                }}
+                className="h-8 w-36 bg-card text-xs"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-[11px] font-semibold text-muted-foreground">
+              To
+              <Input
+                aria-label="Audit date to"
+                type="date"
+                value={to}
+                onChange={(event) => {
+                  setTo(event.target.value);
+                  setPage(1);
+                }}
+                className="h-8 w-36 bg-card text-xs"
+              />
+            </label>
+          </div>
+        </div>
 
         <InventoryTableShell
           title="Audit log results"
@@ -546,6 +553,7 @@ export default function AuditLogsPage() {
               icon={ShieldAlert}
               title="No audit logs found"
               description="No audit logs match your current search or filters."
+              action={{ label: "Clear search and filters", onClick: resetFilters }}
             />
           }
           pagination={
@@ -564,7 +572,7 @@ export default function AuditLogsPage() {
         >
           {summaryTiles}
 
-          <div className="hidden overflow-x-auto md:block">
+          <div className="hidden overflow-x-auto xl:block">
             <Table>
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
@@ -610,7 +618,7 @@ export default function AuditLogsPage() {
                       <TableCell className="px-4 py-2.5">
                         <div className="flex flex-col">
                           <span className="text-xs font-semibold">
-                            {formatDateTime(log.timestamp)}
+                            <time dateTime={log.timestamp} title={log.timestamp}>{formatDateTime(log.timestamp)}</time>
                           </span>
                         </div>
                       </TableCell>
@@ -641,7 +649,7 @@ export default function AuditLogsPage() {
             </Table>
           </div>
 
-          <div className="space-y-3 p-3 md:hidden">
+          <div className="space-y-3 p-3 xl:hidden">
             {logs.map((log) => {
               return (
                 <article
@@ -650,8 +658,8 @@ export default function AuditLogsPage() {
                 >
                   <div className="flex items-center justify-between gap-3">
                     <ActionBadge action={log.action || "UNKNOWN"} />
-                      <time className="text-right text-[10px] text-muted-foreground">
-                        {formatDateTime(log.timestamp)}
+                    <time dateTime={log.timestamp} title={log.timestamp} className="text-right text-[10px] text-muted-foreground">
+                      {formatDateTime(log.timestamp)}
                     </time>
                   </div>
                   <div className="mt-3 grid grid-cols-2 gap-3 border-t border-border/50 pt-3">
@@ -686,7 +694,6 @@ export default function AuditLogsPage() {
               );
             })}
           </div>
-
         </InventoryTableShell>
       </Card>
     </motion.div>

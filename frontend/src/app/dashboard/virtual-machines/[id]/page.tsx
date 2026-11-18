@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { usePageHeader } from "@/contexts/PageHeaderContext";
 import { useAuth } from "@/contexts/AuthContext";
@@ -47,7 +48,10 @@ import { cn } from "@/lib/utils";
 import api from "@/services/api";
 import { InventoryDocuments } from "@/components/InventoryDocuments";
 import { EnvironmentBadge, InventoryQueryStateView } from "@/components/inventory";
-import { formatMissingValue } from "@/lib/inventory-presentation";
+import {
+  formatMissingValue,
+  getDatabaseStatusLabel,
+} from "@/lib/inventory-presentation";
 import { useInventoryQueryState } from "@/lib/inventory-query-state";
 
 export default function VmDetailPage() {
@@ -297,12 +301,9 @@ export default function VmDetailPage() {
 
                 <div className="space-y-2 min-w-0 flex-1">
                   <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:gap-3">
-                    <h1
-                      className="max-w-full truncate text-2xl font-bold tracking-tight text-foreground sm:max-w-[400px]"
-                      title={vm.name}
-                    >
-                      {vm.name}
-                    </h1>
+                    <h2 className="text-2xl font-bold tracking-tight text-foreground">
+                      Virtual machine identity
+                    </h2>
                     <span
                       className={cn(
                         "inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider shrink-0",
@@ -638,6 +639,50 @@ export default function VmDetailPage() {
                   No Application relationship assigned yet. This VM can remain
                   in inventory as Needs Context until curation is available.
                 </p>
+              )}
+            </div>
+          </section>
+
+          <section className="glass-card overflow-hidden">
+            <div className="flex items-center gap-2 border-b border-border/50 px-4 py-3 sm:px-5">
+              <Database className="h-4 w-4 text-primary" />
+              <h2 className="text-base font-bold tracking-tight">
+                Hosted Databases ({vm.hostedDatabasesCount ?? vm.hostedDatabases?.length ?? 0})
+              </h2>
+            </div>
+            <div className="p-4 sm:p-5">
+              {vm.hostedDatabases?.length ? (
+                <div className="grid gap-3 md:grid-cols-2">
+                  {vm.hostedDatabases.map((database) => (
+                    <Link
+                      key={database.id}
+                      href={`/dashboard/databases/${database.id}`}
+                      className="rounded-xl border border-border/60 bg-background/50 p-3 transition hover:border-primary/40 hover:bg-background"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold">{database.name}</span>
+                        <Badge variant={database.status === "ARCHIVED" ? "secondary" : "outline"}>
+                          {getDatabaseStatusLabel(database.status)}
+                        </Badge>
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {database.engine} · {database.environment ?? "Environment unknown"}
+                      </p>
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  No Database Inventory records reference this VM as their host.
+                </p>
+              )}
+              {(vm.hostedDatabasesCount ?? 0) > (vm.hostedDatabases?.length ?? 0) && (
+                <Link
+                  href={`/dashboard/databases?hostVmId=${encodeURIComponent(vm.id)}&hostLabel=${encodeURIComponent(vm.systemName || vm.name)}`}
+                  className="mt-3 inline-flex min-h-10 items-center text-sm font-semibold text-primary underline-offset-4 hover:underline"
+                >
+                  View all {vm.hostedDatabasesCount} hosted databases
+                </Link>
               )}
             </div>
           </section>

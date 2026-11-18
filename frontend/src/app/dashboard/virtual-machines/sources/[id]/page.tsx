@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
+import { usePageHeader } from "@/contexts/PageHeaderContext";
 import { useAuth } from "@/contexts/AuthContext";
 import {
   ArrowLeft,
@@ -53,6 +54,7 @@ function getPlacementResolutionCopy(
 export default function VmSourceDetailPage() {
   const params = useParams();
   const router = useRouter();
+  const { setHeader } = usePageHeader();
   const { user } = useAuth();
   const canEdit = user?.role === "ADMIN" || user?.role === "EDITOR";
   const canAdmin = user?.role === "ADMIN";
@@ -61,6 +63,8 @@ export default function VmSourceDetailPage() {
   const [revealedNotes, setRevealedNotes] = useState(false);
   const [draft, setDraft] = useState<VmDiscoveryItem | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isPromoting, setIsPromoting] = useState(false);
 
   const loadDraft = useCallback(async () => {
     if (typeof params.id !== "string") {
@@ -71,9 +75,16 @@ export default function VmSourceDetailPage() {
 
     try {
       setLoading(true);
+      setLoadError(null);
       setDraft(await getVmDiscovery(params.id));
-    } catch {
+    } catch (error) {
       setDraft(null);
+      const status = typeof error === "object" && error !== null && "response" in error
+        ? (error as { response?: { status?: number } }).response?.status
+        : undefined;
+      setLoadError(status === 404
+        ? "This discovery record no longer exists or is no longer available."
+        : "The discovery record could not be loaded. Check the connection and retry.");
     } finally {
       setLoading(false);
     }
@@ -82,6 +93,19 @@ export default function VmSourceDetailPage() {
   useEffect(() => {
     void loadDraft();
   }, [loadDraft]);
+
+  useEffect(() => {
+    setHeader({
+      title: "Review discovered VM",
+      breadcrumbs: [
+        { label: "Workspace", href: "/dashboard" },
+        { label: "Virtual Machines", href: "/dashboard/virtual-machines" },
+        { label: "Pending review", href: "/dashboard/virtual-machines?view=PENDING" },
+        ...(draft?.name ? [{ label: draft.name }] : []),
+      ],
+    });
+    return () => setHeader(null);
+  }, [draft?.name, setHeader]);
 
   const draftStats = useMemo(() => {
     if (!draft) {
@@ -97,7 +121,7 @@ export default function VmSourceDetailPage() {
 
   if (loading) {
     return (
-      <div className="surface-panel p-4 text-sm text-muted-foreground">
+      <div className="surface-panel p-4 text-sm text-muted-foreground" role="status" aria-live="polite">
         Loading VM discovery...
       </div>
     );
@@ -106,15 +130,17 @@ export default function VmSourceDetailPage() {
   if (!draft) {
     return (
       <div className="space-y-4 pb-8">
-        <button
-          onClick={() => router.push("/dashboard/virtual-machines/sources")}
-          className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground transition-colors hover:text-foreground"
+        <Button type="button" variant="ghost"
+          onClick={() => router.push("/dashboard/virtual-machines?view=PENDING")}
         >
           <ArrowLeft className="h-4 w-4" />
-          Back to vCenter Sources
-        </button>
-        <div className="surface-panel p-4 text-sm text-muted-foreground">
-          Discovery record not found.
+          Back to pending review
+        </Button>
+        <div className="surface-panel space-y-3 p-4 text-sm text-muted-foreground">
+          <p role="alert">{loadError ?? "Discovery record not found."}</p>
+          {loadError && loadError.includes("could not be loaded") && (
+            <Button type="button" variant="outline" onClick={() => void loadDraft()}>Retry</Button>
+          )}
         </div>
       </div>
     );
@@ -140,13 +166,10 @@ export default function VmSourceDetailPage() {
 
   return (
     <div className="space-y-4 pb-8">
-      <button
-        onClick={() => router.push("/dashboard/virtual-machines/sources")}
-        className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground transition-colors hover:text-foreground"
-      >
+      <Button type="button" variant="ghost" onClick={() => router.push("/dashboard/virtual-machines?view=PENDING")}>
         <ArrowLeft className="h-4 w-4" />
-        Back to vCenter Sources
-      </button>
+        Back to pending review
+      </Button>
 
       <section className="workspace-hero">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
@@ -158,9 +181,9 @@ export default function VmSourceDetailPage() {
 
               <div className="min-w-0 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="truncate font-display text-xl font-semibold uppercase tracking-[0.06em] text-foreground">
+                  <h2 className="truncate font-display text-xl font-semibold uppercase tracking-[0.06em] text-foreground">
                     {draft.name}
-                  </h1>
+                  </h2>
                   <span
                     className={`rounded-full border px-2.5 py-0.5 text-xs ${stateClassName}`}
                   >
@@ -225,17 +248,25 @@ export default function VmSourceDetailPage() {
               <Button
                 variant="secondary"
                 size="sm"
+                disabled={isPromoting}
                 onClick={async () => {
+                  if (isPromoting) return;
+                  setIsPromoting(true);
                   try {
                     const inventory = await promoteVmDiscovery(draft.id, {});
                     toast.success("VM promoted to inventory");
                     router.push(`/dashboard/virtual-machines/${inventory.id}`);
-                  } catch {
-                    toast.error("Failed to promote VM");
+                  } catch (error) {
+                    const message = typeof error === "object" && error !== null && "response" in error
+                      ? (error as { response?: { data?: { message?: string } } }).response?.data?.message
+                      : undefined;
+                    toast.error(message || "Failed to promote VM. Your draft is still available; retry after resolving the issue.");
+                  } finally {
+                    setIsPromoting(false);
                   }
                 }}
               >
-                Promote to Inventory
+                {isPromoting ? "Promoting…" : "Promote to Inventory"}
               </Button>
             </>
           ) : null}
@@ -524,6 +555,9 @@ export default function VmSourceDetailPage() {
                 <button
                   type="button"
                   onClick={() => setRevealedNotes((current) => !current)}
+                  aria-label={revealedNotes ? "Hide discovery note" : "Show discovery note"}
+                  aria-pressed={revealedNotes}
+                  title={revealedNotes ? "Hide discovery note" : "Show discovery note"}
                   className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 >
                   {revealedNotes ? (

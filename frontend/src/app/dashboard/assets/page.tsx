@@ -5,6 +5,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { usePageHeader } from "@/contexts/PageHeaderContext";
 import api from "@/services/api";
 import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
 import {
   ChevronsUpDown,
   Database,
@@ -364,10 +365,13 @@ export default function AssetsPage() {
           >
             {row.getCanExpand() ? (
               <button
+                type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   row.toggleExpanded();
                 }}
+                aria-expanded={row.getIsExpanded()}
+                aria-label={`${row.getIsExpanded() ? "Collapse" : "Expand"} children of ${row.original.name}`}
                 className="p-1 rounded-md hover:bg-accent text-muted-foreground transition-transform"
               >
                 <ChevronRight
@@ -396,12 +400,14 @@ export default function AssetsPage() {
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border/50 bg-muted/30 text-muted-foreground">
               {getAssetIcon(row.original.type)}
             </div>
-            <span
+            <Link
+              href={`/dashboard/assets/${row.original.id}`}
+              onClick={(event) => event.stopPropagation()}
               data-testid="asset-name"
-              className="truncate font-semibold text-foreground"
+              className="truncate font-semibold text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
             >
               {row.original.name}
-            </span>
+            </Link>
           </div>
         ),
       },
@@ -474,7 +480,7 @@ export default function AssetsPage() {
                 size="icon"
                 className="h-8 w-8 text-muted-foreground hover:text-primary hover:bg-primary/5"
                 onClick={() => openEditDialog(asset.id)}
-                aria-label="Edit Asset"
+                    aria-label={`Edit ${asset.name}`}
               >
                 {loadingEditId === asset.id ? (
                   <LoaderCircle className="h-4 w-4 animate-spin" />
@@ -488,7 +494,7 @@ export default function AssetsPage() {
                     variant="ghost"
                     size="icon"
                     className="h-8 w-8 text-muted-foreground"
-                    aria-label="Asset Actions"
+                    aria-label={`Actions for ${asset.name}`}
                   >
                     <MoreHorizontal className="h-4 w-4" />
                   </Button>
@@ -726,10 +732,13 @@ export default function AssetsPage() {
               icon={HardDrive}
               title="No assets found"
               description={
-                showArchived
-                  ? "No archived assets match your current search or type filter."
-                  : "No assets match your current search or filter criteria."
+                searchTerm.trim()
+                  ? `No assets match “${searchTerm.trim()}” and the selected filters.`
+                  : showArchived
+                    ? "No archived assets match the selected filters."
+                    : "No assets match the selected filters."
               }
+              action={{ label: "Clear search and filters", onClick: clearAssetFilters }}
             />
           }
         >
@@ -899,7 +908,7 @@ export default function AssetsPage() {
               )}
             </div>
 
-            <div className="overflow-x-auto">
+            <div className="hidden overflow-x-auto lg:block">
               <Table className="min-w-[760px]">
                 <TableHeader className="bg-transparent">
                   {table.getHeaderGroups().map((headerGroup) => (
@@ -981,6 +990,46 @@ export default function AssetsPage() {
               </Table>
             </div>
 
+            <div className="space-y-3 p-3 lg:hidden" role="list" aria-label="Assets">
+              {table.getRowModel().rows.map((row) => {
+                const asset = row.original;
+                const actionCell = row.getVisibleCells().find((cell) => cell.column.id === "actions");
+                return (
+                  <article key={row.id} role="listitem" className="space-y-3 rounded-xl border border-border/70 bg-card p-3 shadow-sm">
+                    <div className="flex min-w-0 items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-start gap-3">
+                        <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-muted/30 text-muted-foreground">
+                          {getAssetIcon(asset.type)}
+                        </div>
+                        <div className="min-w-0">
+                          <Link href={`/dashboard/assets/${asset.id}`} className="block break-words font-semibold text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2">
+                            {asset.name}
+                          </Link>
+                          <span className="mt-1 block font-mono text-xs text-muted-foreground">{asset.assetId || "Asset ID not assigned"}</span>
+                          {row.depth > 0 ? <span className="mt-1 block text-[11px] text-muted-foreground">Child asset</span> : asset.children?.length ? <span className="mt-1 block text-[11px] text-muted-foreground">{asset.children.length} child assets</span> : null}
+                        </div>
+                      </div>
+                      <RecordStatusBadge value={asset.status} />
+                    </div>
+                    {row.getCanExpand() ? (
+                      <Button type="button" variant="ghost" size="sm" className="w-full justify-start" aria-expanded={row.getIsExpanded()} onClick={() => row.toggleExpanded()}>
+                        <ChevronRight className={cn("h-4 w-4 transition-transform", row.getIsExpanded() && "rotate-90")} />
+                        {row.getIsExpanded() ? "Hide child assets" : `Show ${asset.children?.length ?? 0} child assets`}
+                      </Button>
+                    ) : null}
+                    <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border/60 pt-3 text-xs">
+                      <div><dt className="text-muted-foreground">Type</dt><dd className="mt-0.5 font-medium text-foreground">{getAssetTypeLabel(asset.type)}</dd></div>
+                      <div><dt className="text-muted-foreground">Location</dt><dd className="mt-0.5 break-words font-medium text-foreground">{asset.location || "Unknown"}</dd></div>
+                      <div><dt className="text-muted-foreground">Owner</dt><dd className="mt-0.5 break-words font-medium text-foreground">{asset.owner || "Unknown"}</dd></div>
+                      <div><dt className="text-muted-foreground">Rack</dt><dd className="mt-0.5 break-words font-mono text-foreground">{asset.rack || "Not recorded"}</dd></div>
+                      <div><dt className="text-muted-foreground">Serial number</dt><dd className="mt-0.5 break-all font-mono text-foreground">{asset.sn || "Not recorded"}</dd></div>
+                    </dl>
+                    {actionCell ? <div className="flex justify-end border-t border-border/60 pt-2">{flexRender(actionCell.column.columnDef.cell, actionCell.getContext())}</div> : null}
+                  </article>
+                );
+              })}
+            </div>
+
             {/* Pagination Footer */}
             <div className="flex flex-col gap-3 border-t border-border/50 bg-muted/10 p-3 sm:flex-row sm:items-center sm:justify-between sm:p-4">
               <div className="text-xs text-muted-foreground">
@@ -990,6 +1039,7 @@ export default function AssetsPage() {
                 <div className="flex items-center gap-2">
                   <p className="text-xs font-medium">Rows per page</p>
                   <select
+                    aria-label="Rows per page"
                     value={pagination.pageSize}
                     onChange={(e) => table.setPageSize(Number(e.target.value))}
                     className="h-8 w-16 rounded-md border border-border bg-card text-xs focus:ring-1 focus:ring-primary outline-none"

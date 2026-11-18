@@ -68,7 +68,7 @@ export default function DatabaseDetailPage() {
   useEffect(() => {
     if (!database) return;
     setHeader({
-      title: "Database Details",
+      title: database.name,
       breadcrumbs: [
         { label: "Workspace", href: "/dashboard" },
         { label: "Databases", href: "/dashboard/databases" },
@@ -304,12 +304,9 @@ export default function DatabaseDetailPage() {
 
             <div className="space-y-2 min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-3">
-                <h1
-                  className="text-2xl font-bold tracking-tight text-foreground truncate max-w-[500px]"
-                  title={database.name}
-                >
-                  {database.name || "Database System"}
-                </h1>
+                <h2 className="text-2xl font-bold tracking-tight text-foreground">
+                  Database instance
+                </h2>
                 <span className="rounded-full border border-border bg-muted/50 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-muted-foreground shrink-0">
                   {formatMissingValue(database.environment)}
                 </span>
