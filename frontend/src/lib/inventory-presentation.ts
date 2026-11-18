@@ -101,6 +101,10 @@ export function formatMissingValue(
   return String(value);
 }
 
+export function getDatabaseStatusLabel(status: string | null | undefined) {
+  return formatMissingValue(status);
+}
+
 export interface FormatDateTimeOptions {
   locale?: string;
   timeZone?: string;

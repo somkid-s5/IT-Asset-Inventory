@@ -41,7 +41,8 @@ export interface VmVCenterSource {
   vmCount: number;
   status: string;
   syncInterval: string;
-  lastSyncAt: string;
+  lastSyncAt: string | null;
+  lastSyncError?: string | null;
   notes?: string | null;
 }
 
@@ -120,6 +121,14 @@ export interface VmInventoryItem {
   lastSyncAt: string;
   syncedFields: string[];
   guestAccountsCount: number;
+  hostedDatabases?: Array<{
+    id: string;
+    name: string;
+    engine: string;
+    environment: string | null;
+    status: string | null;
+  }>;
+  hostedDatabasesCount?: number;
 }
 
 export interface VmInventoryDetail extends VmInventoryItem {
