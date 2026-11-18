@@ -14,6 +14,13 @@ interface NotionEditorProps {
 
 export default function NotionEditor({ initialContent, onChange }: NotionEditorProps) {
   const editor = useCreateBlockNote({
+    domAttributes: {
+      editor: {
+        "aria-label": "Document content",
+        role: "textbox",
+        "aria-multiline": "true",
+      },
+    },
     uploadFile: async (file: File) => {
       try {
         return await kbService.uploadImage(file);

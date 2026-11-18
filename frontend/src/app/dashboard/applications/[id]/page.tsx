@@ -386,7 +386,7 @@ export default function ApplicationDetailPage() {
     <div className="space-y-6">
       <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 w-full sm:flex-1">
-          <h2 className="text-2xl font-semibold">{data.name}</h2>
+          <h2 className="text-2xl font-semibold">Application overview</h2>
           <p className="mt-1 text-sm text-muted-foreground">
             {data.description || "Application topology and operational access."}
           </p>

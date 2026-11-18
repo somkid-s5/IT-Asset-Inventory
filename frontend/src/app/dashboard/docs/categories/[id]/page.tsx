@@ -47,8 +47,14 @@ export default function CategoryPage() {
   const itemsPerPage = 4;
 
   const categoryQuery = useQuery({
-    queryKey: ["kb-category", categoryId],
-    queryFn: () => kbService.getCategory(categoryId),
+    queryKey: ["kb-category", categoryId, currentPage, search.trim(), sortBy],
+    queryFn: () =>
+      kbService.getCategory(categoryId, {
+        page: currentPage,
+        limit: itemsPerPage,
+        q: search.trim() || undefined,
+        sortBy,
+      }),
     enabled: !!categoryId,
   });
   const category = categoryQuery.data;
@@ -133,25 +139,11 @@ export default function CategoryPage() {
 
   const documents = category.documents || [];
   const normalizedSearch = search.trim().toLowerCase();
-  const filteredDocuments = documents.filter(
-    (document) =>
-      document.title.toLowerCase().includes(normalizedSearch) ||
-      document.content.toLowerCase().includes(normalizedSearch),
-  );
-  const sortedDocuments = [...filteredDocuments].sort((a, b) => {
-    if (sortBy === "popular") return (b.viewCount || 0) - (a.viewCount || 0);
-    if (sortBy === "az") return a.title.localeCompare(b.title);
-    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-  });
-  const totalPages = Math.ceil(sortedDocuments.length / itemsPerPage) || 1;
-  const paginatedDocuments = sortedDocuments.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage,
-  );
-  const totalViews = documents.reduce(
-    (sum, document) => sum + (document.viewCount || 0),
-    0,
-  );
+  const filteredDocuments = documents;
+  const totalPages = Math.max(1, category.pagination?.totalPages ?? 1);
+  const paginatedDocuments = documents;
+  const totalViews = category.totalViews ?? 0;
+  const filteredDocumentCount = category.pagination?.total ?? 0;
 
   return (
     <InventoryQueryStateView
@@ -185,7 +177,7 @@ export default function CategoryPage() {
             <div className="flex flex-wrap items-center gap-2">
               <Badge className="gap-1.5 rounded-full border-0 bg-sidebar-foreground/10 px-2.5 py-1 text-[11px] font-bold text-primary hover:bg-sidebar-foreground/10">
                 <FileText className="h-3.5 w-3.5" />
-                {documents.length} Documents
+                {category.totalDocuments ?? category._count?.documents ?? 0} Documents
               </Badge>
               <Badge className="gap-1.5 rounded-full border-0 bg-sidebar-foreground/10 px-2.5 py-1 text-[11px] font-bold text-sidebar-foreground/80 hover:bg-sidebar-foreground/10">
                 <Eye className="h-3.5 w-3.5 text-sidebar-foreground/70" />
@@ -297,8 +289,8 @@ export default function CategoryPage() {
 
           <div className="flex items-center justify-between px-1">
             <p className="text-[11px] font-semibold text-muted-foreground">
-              {filteredDocuments.length}{" "}
-              {filteredDocuments.length === 1 ? "document" : "documents"}
+              {filteredDocumentCount}{" "}
+              {filteredDocumentCount === 1 ? "document" : "documents"}
             </p>
             {normalizedSearch && (
               <p className="text-[11px] text-muted-foreground">

@@ -12,16 +12,23 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { toast } from "sonner";
+import { getInventoryExportErrorMessage } from "@/lib/inventory-export-errors";
+import { AccessDenied } from "@/components/access-denied";
+import { PageLoading } from "@/components/PageLoading";
 
 export default function InventoryExportPage() {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const { setHeader } = usePageHeader();
   const [isExporting, setIsExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportSuccess, setExportSuccess] = useState<string | null>(null);
   const form = useForm<{
     passphrase: string;
     confirm: string;
     currentPassword: string;
-  }>();
+  }>({
+    defaultValues: { passphrase: "", confirm: "", currentPassword: "" },
+  });
 
   useEffect(
     () =>
@@ -35,15 +42,9 @@ export default function InventoryExportPage() {
     [setHeader],
   );
 
+  if (authLoading) return <PageLoading />;
   if (user?.role !== "ADMIN") {
-    return (
-      <Alert variant="warning">
-        <AlertTitle>Administrator access required</AlertTitle>
-        <AlertDescription>
-          Only Admins can create encrypted inventory workbooks.
-        </AlertDescription>
-      </Alert>
-    );
+    return <AccessDenied />;
   }
 
   const handleSubmit = async (values: {
@@ -51,12 +52,20 @@ export default function InventoryExportPage() {
     confirm: string;
     currentPassword: string;
   }) => {
+    setExportError(null);
+    setExportSuccess(null);
     if (values.passphrase.length < 8) {
-      toast.error("Use at least 8 characters for the workbook password");
+      form.setError("passphrase", {
+        type: "minLength",
+        message: "Use at least 8 characters for the workbook password.",
+      });
       return;
     }
     if (values.passphrase !== values.confirm) {
-      toast.error("Password confirmation does not match");
+      form.setError("confirm", {
+        type: "validate",
+        message: "Password confirmation does not match.",
+      });
       return;
     }
 
@@ -80,9 +89,12 @@ export default function InventoryExportPage() {
       anchor.remove();
       URL.revokeObjectURL(url);
       form.reset();
+      setExportSuccess("Encrypted inventory workbook downloaded.");
       toast.success("Encrypted inventory workbook downloaded");
-    } catch {
-      toast.error("Export failed. Check your permissions and try again.");
+    } catch (error) {
+      const message = await getInventoryExportErrorMessage(error);
+      setExportError(message);
+      toast.error(message);
     } finally {
       setIsExporting(false);
     }
@@ -98,6 +110,11 @@ export default function InventoryExportPage() {
           Generate a controlled hand-off snapshot with archived inventory,
           topology relationships, usernames, and stored operational passwords.
         </p>
+        <p className="mt-2 text-sm text-muted-foreground">
+          One export runs at a time and includes up to 2,500 records. Wait for
+          an active export to finish before retrying. For larger inventories,
+          contact your SysOps administrator.
+        </p>
       </div>
       <Card>
         <CardHeader>
@@ -110,6 +127,7 @@ export default function InventoryExportPage() {
           <form
             className="space-y-5"
             onSubmit={form.handleSubmit(handleSubmit)}
+            noValidate
           >
             <Alert variant="info">
               <ShieldCheck className="h-4 w-4" />
@@ -128,10 +146,17 @@ export default function InventoryExportPage() {
               <Input
                 id="current-password"
                 type="password"
-                {...form.register("currentPassword", { required: true })}
+                {...form.register("currentPassword", { required: "Enter your account password." })}
                 autoComplete="current-password"
+                aria-invalid={!!form.formState.errors.currentPassword}
+                aria-describedby={form.formState.errors.currentPassword ? "export-current-password-error" : undefined}
                 required
               />
+              {form.formState.errors.currentPassword?.message && (
+                <p id="export-current-password-error" className="text-xs text-destructive" role="alert">
+                  {form.formState.errors.currentPassword.message}
+                </p>
+              )}
             </div>
             <div className="space-y-2">
               <Label htmlFor="export-passphrase">Workbook password</Label>
@@ -139,25 +164,53 @@ export default function InventoryExportPage() {
                 id="export-passphrase"
                 type="password"
                 {...form.register("passphrase", {
-                  required: true,
-                  minLength: 8,
+                  required: "Enter a workbook password.",
+                  minLength: {
+                    value: 8,
+                    message: "Use at least 8 characters for the workbook password.",
+                  },
                 })}
                 autoComplete="new-password"
+                aria-invalid={!!form.formState.errors.passphrase}
+                aria-describedby={form.formState.errors.passphrase ? "export-passphrase-error" : undefined}
                 minLength={8}
                 required
               />
+              {form.formState.errors.passphrase?.message && (
+                <p id="export-passphrase-error" className="text-xs text-destructive" role="alert">
+                  {form.formState.errors.passphrase.message}
+                </p>
+              )}
             </div>
             <div className="space-y-2">
               <Label htmlFor="export-confirm">Confirm workbook password</Label>
               <Input
                 id="export-confirm"
                 type="password"
-                {...form.register("confirm", { required: true })}
+                {...form.register("confirm", { required: "Confirm the workbook password." })}
                 autoComplete="new-password"
+                aria-invalid={!!form.formState.errors.confirm}
+                aria-describedby={form.formState.errors.confirm ? "export-confirm-error" : undefined}
                 minLength={8}
                 required
               />
+              {form.formState.errors.confirm?.message && (
+                <p id="export-confirm-error" className="text-xs text-destructive" role="alert">
+                  {form.formState.errors.confirm.message}
+                </p>
+              )}
             </div>
+            {exportError && (
+              <Alert variant="destructive" role="alert">
+                <AlertTitle>Export failed</AlertTitle>
+                <AlertDescription>{exportError}</AlertDescription>
+              </Alert>
+            )}
+            {exportSuccess && (
+              <p className="text-sm text-success" role="status" aria-live="polite">
+                {exportSuccess}
+              </p>
+            )}
             <Button type="submit" disabled={isExporting} className="gap-2">
               <Download className="h-4 w-4" />
               {isExporting ? "Preparing workbook…" : "Download encrypted XLSX"}

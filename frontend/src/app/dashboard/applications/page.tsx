@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AppWindow,
   ArchiveRestore,
@@ -70,6 +71,14 @@ type ApplicationFormValues = {
   accessMethod: string;
 };
 
+type ApplicationListResponse = {
+  data: Application[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+};
+
 function getPrimaryAccess(application: Application) {
   const environmentOrder = new Map([
     ["PROD", 0],
@@ -111,12 +120,20 @@ function getTopologyCounts(application: Application) {
 }
 
 export default function ApplicationsPage() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const { user } = useAuth();
   const { setHeader } = usePageHeader();
   const queryClient = useQueryClient();
-  const [searchInput, setSearchInput] = useState("");
-  const [query, setQuery] = useState("");
-  const [showArchived, setShowArchived] = useState(false);
+  const [searchInput, setSearchInput] = useState(() => searchParams.get("q") ?? "");
+  const [query, setQuery] = useState(() => searchParams.get("q") ?? "");
+  const [showArchived, setShowArchived] = useState(() => searchParams.get("archived") === "true");
+  const [serverPage, setServerPage] = useState(() => Math.max(Number(searchParams.get("page") ?? "1") || 1, 1));
+  const [serverPageSize, setServerPageSize] = useState(() => {
+    const limit = Number(searchParams.get("limit") ?? "20");
+    return [10, 20, 40].includes(limit) ? limit : 20;
+  });
+  const pageResetInitializedRef = useRef(false);
   const [open, setOpen] = useState(false);
   const form = useForm<ApplicationFormValues>({
     defaultValues: {
@@ -148,16 +165,45 @@ export default function ApplicationsPage() {
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
+  useEffect(() => {
+    if (!pageResetInitializedRef.current) {
+      pageResetInitializedRef.current = true;
+      return;
+    }
+    setServerPage(1);
+  }, [query, showArchived]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(searchParams.toString());
+    const setOrDelete = (key: string, value: string) => {
+      if (value) params.set(key, value);
+      else params.delete(key);
+    };
+    setOrDelete("q", query);
+    setOrDelete("archived", showArchived ? "true" : "");
+    setOrDelete("page", serverPage > 1 ? String(serverPage) : "");
+    setOrDelete("limit", serverPageSize === 20 ? "" : String(serverPageSize));
+    const nextQuery = params.toString();
+    if (nextQuery !== searchParams.toString()) {
+      router.replace(nextQuery ? `/dashboard/applications?${nextQuery}` : "/dashboard/applications", { scroll: false });
+    }
+  }, [query, router, searchParams, serverPage, serverPageSize, showArchived]);
+
   const applicationsQuery = useQuery({
-    queryKey: ["applications", showArchived, query],
+    queryKey: ["applications", showArchived, query, serverPage, serverPageSize],
     queryFn: async () =>
       (
-        await api.get<Application[]>("/applications", {
-          params: { includeArchived: showArchived, q: query || undefined },
+        await api.get<ApplicationListResponse>("/applications", {
+          params: {
+            includeArchived: showArchived,
+            q: query || undefined,
+            page: serverPage,
+            limit: serverPageSize,
+          },
         })
       ).data,
   });
-  const data = applicationsQuery.data ?? [];
+  const data = applicationsQuery.data?.data ?? [];
   const isSearchSettled = searchInput.trim() === query;
 
   const create = useMutation({
@@ -208,9 +254,7 @@ export default function ApplicationsPage() {
   const canEdit = user?.role === "ADMIN" || user?.role === "EDITOR";
   const visible = useMemo(
     () =>
-      (isSearchSettled ? data : []).filter(
-        (app) => showArchived || app.status === "ACTIVE",
-      ),
+      isSearchSettled ? data : [],
     [data, isSearchSettled, showArchived],
   );
   const queryState = useInventoryQueryState(applicationsQuery, {
@@ -369,7 +413,11 @@ export default function ApplicationsPage() {
     columns,
     getCoreRowModel: getCoreRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
-    initialState: { pagination: { pageIndex: 0, pageSize: 20 } },
+    manualPagination: true,
+    pageCount: applicationsQuery.data?.totalPages ?? 0,
+    state: {
+      pagination: { pageIndex: serverPage - 1, pageSize: serverPageSize },
+    },
   });
 
   return (
@@ -402,12 +450,12 @@ export default function ApplicationsPage() {
               <DialogTrigger asChild>
                 <Button><Plus className="mr-2 h-4 w-4" />New application</Button>
               </DialogTrigger>
-              <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
-                <DialogHeader>
+              <DialogContent className="flex max-h-[90vh] flex-col overflow-hidden sm:max-w-2xl">
+                <DialogHeader className="shrink-0">
                   <DialogTitle>Create application</DialogTitle>
                   <DialogDescription>Start with the application profile. Add components, databases, and credentials from the detail page after creation.</DialogDescription>
                 </DialogHeader>
-                <form className="space-y-6" onSubmit={form.handleSubmit((values) => create.mutate(values))}>
+                <form className="min-h-0 flex-1 space-y-6 overflow-y-auto px-1 pb-4" onSubmit={form.handleSubmit((values) => create.mutate(values))}>
                   <section className="space-y-3">
                     <div>
                       <h3 className="text-sm font-semibold">Application profile</h3>
@@ -465,7 +513,14 @@ export default function ApplicationsPage() {
                     </div>
                   </section>
 
-                  <Button className="w-full" type="submit" disabled={create.isPending}>
+                  {create.isError && (
+                    <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive" role="alert">
+                      Could not create application. Your entries are still here;
+                      review them and try again.
+                    </p>
+                  )}
+
+                  <Button className="sticky bottom-0 z-10 w-full border border-border/70 shadow-lg" type="submit" disabled={create.isPending}>
                     {create.isPending ? "Creating application…" : "Create application"}
                   </Button>
                 </form>
@@ -487,22 +542,22 @@ export default function ApplicationsPage() {
         hasStaleData={queryState.hasStaleData}
         onRetry={() => void applicationsQuery.refetch()}
         emptyState={<EmptyState icon={AppWindow} title="No applications yet" description="Create the first application to start mapping its environments and components." />}
-        filteredEmptyState={<EmptyState icon={AppWindow} title="No applications found" description="No applications match the current search or archived filter." />}
+        filteredEmptyState={<EmptyState icon={AppWindow} title="No applications found" description={query ? `No applications match “${query}” or the current archived filter.` : "No applications match the current archived filter."} action={{ label: "Clear search and filters", onClick: () => { setSearchInput(""); setQuery(""); setShowArchived(false); setServerPage(1); } }} />}
         pagination={
           <InventoryPagination
-            page={table.getState().pagination.pageIndex + 1}
-            pageSize={table.getState().pagination.pageSize}
-            total={visible.length}
-            onPageChange={(page) => table.setPageIndex(page - 1)}
+            page={serverPage}
+            pageSize={serverPageSize}
+            total={applicationsQuery.data?.total ?? 0}
+            onPageChange={setServerPage}
             onPageSizeChange={(pageSize) => {
-              table.setPageSize(pageSize);
-              table.setPageIndex(0);
+              setServerPageSize(pageSize);
+              setServerPage(1);
             }}
           />
         }
       >
         <div className="space-y-3">
-          <div className="space-y-3 md:hidden">
+          <div className="space-y-3 2xl:hidden">
             {table.getRowModel().rows.map((row) => {
               const application = row.original;
               const counts = getTopologyCounts(application);
@@ -619,7 +674,7 @@ export default function ApplicationsPage() {
 
           <Card className="overflow-hidden p-0">
             <CardContent className="p-0">
-              <div className="hidden overflow-x-auto md:block">
+              <div className="hidden overflow-x-auto 2xl:block">
                 <Table className="min-w-[1160px]">
                   <TableHeader>
                     {table.getHeaderGroups().map((headerGroup) => (

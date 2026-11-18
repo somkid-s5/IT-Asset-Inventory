@@ -48,7 +48,19 @@ export default function ProfilePage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [saving, setSaving] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileFeedback, setProfileFeedback] = useState<string | null>(null);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordErrorField, setPasswordErrorField] = useState<"current" | "new" | "confirm" | null>(null);
+  const [passwordFeedback, setPasswordFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!user) return;
+    setDisplayName(user.displayName ?? "");
+    setAvatarSeed(user.avatarSeed ?? "");
+    setAvatarImage(user.avatarImage ?? null);
+  }, [user]);
 
   const handleAvatarUpload = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -82,6 +94,8 @@ export default function ProfilePage() {
   const handleProfileSubmit = async (event: FormEvent) => {
     event.preventDefault();
     setProfileSaving(true);
+    setProfileError(null);
+    setProfileFeedback(null);
 
     try {
       const payload: {
@@ -106,9 +120,12 @@ export default function ProfilePage() {
           avatarImage: response.data.user.avatarImage,
         });
       }
+      setProfileFeedback("Profile updated successfully.");
       toast.success('Profile updated');
     } catch (error: unknown) {
-      toast.error(getErrorMessage(error, 'Failed to update profile'));
+      const message = getErrorMessage(error, 'Failed to update profile');
+      setProfileError(message);
+      toast.error(message);
     } finally {
       setProfileSaving(false);
     }
@@ -116,14 +133,21 @@ export default function ProfilePage() {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    setPasswordError(null);
+    setPasswordErrorField(null);
+    setPasswordFeedback(null);
 
     if (newPassword !== confirmPassword) {
-      toast.error('New passwords do not match');
+      setPasswordError('New passwords do not match.');
+      setPasswordErrorField('confirm');
+      document.getElementById('confirmPassword')?.focus();
       return;
     }
 
     if (!isPasswordValid(newPassword)) {
-      toast.error(PASSWORD_POLICY_MESSAGE);
+      setPasswordError(PASSWORD_POLICY_MESSAGE);
+      setPasswordErrorField('new');
+      document.getElementById('newPassword')?.focus();
       return;
     }
 
@@ -138,6 +162,7 @@ export default function ProfilePage() {
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
+      setPasswordFeedback('Password updated successfully.');
       toast.success('Password updated successfully');
       if (user) {
         updateUser({
@@ -146,7 +171,10 @@ export default function ProfilePage() {
         });
       }
     } catch (error: unknown) {
-      toast.error(getErrorMessage(error, 'Failed to update password'));
+      const message = getErrorMessage(error, 'Failed to update password');
+      setPasswordError(message);
+      setPasswordErrorField(message.toLowerCase().includes('current password') ? 'current' : null);
+      toast.error(message);
     } finally {
       setSaving(false);
     }
@@ -217,11 +245,13 @@ export default function ProfilePage() {
                 id="displayName"
                 autoComplete="name"
                 value={displayName}
-                onChange={(event) => setDisplayName(event.target.value)}
+                onChange={(event) => { setDisplayName(event.target.value); setProfileError(null); setProfileFeedback(null); }}
                 disabled={user?.mustChangePassword}
                 required
               />
             </div>
+            {profileError ? <p className="text-sm text-destructive" role="alert">{profileError}</p> : null}
+            {profileFeedback ? <p className="text-sm text-success" role="status" aria-live="polite">{profileFeedback}</p> : null}
 
             <div className="space-y-2">
               <Label optional>Avatar</Label>
@@ -276,7 +306,9 @@ export default function ProfilePage() {
                 type="password"
                 autoComplete="current-password"
                 value={currentPassword}
-                onChange={(event) => setCurrentPassword(event.target.value)}
+                aria-invalid={passwordErrorField === "current"}
+                aria-describedby={passwordErrorField === "current" ? "profile-password-error" : undefined}
+                onChange={(event) => { setCurrentPassword(event.target.value); setPasswordError(null); setPasswordErrorField(null); setPasswordFeedback(null); }}
                 required
               />
             </div>
@@ -288,7 +320,9 @@ export default function ProfilePage() {
                 type="password"
                 autoComplete="new-password"
                 value={newPassword}
-                onChange={(event) => setNewPassword(event.target.value)}
+                aria-invalid={passwordErrorField === "new"}
+                aria-describedby={passwordErrorField === "new" ? "profile-password-error" : undefined}
+                onChange={(event) => { setNewPassword(event.target.value); setPasswordError(null); setPasswordErrorField(null); setPasswordFeedback(null); }}
                 required
               />
               <p className="text-[11px] text-muted-foreground">{PASSWORD_POLICY_MESSAGE}</p>
@@ -301,10 +335,15 @@ export default function ProfilePage() {
                 type="password"
                 autoComplete="new-password"
                 value={confirmPassword}
-                onChange={(event) => setConfirmPassword(event.target.value)}
+                aria-invalid={passwordErrorField === "confirm"}
+                aria-describedby={passwordErrorField === "confirm" ? "profile-password-error" : undefined}
+                onChange={(event) => { setConfirmPassword(event.target.value); setPasswordError(null); setPasswordErrorField(null); setPasswordFeedback(null); }}
                 required
               />
             </div>
+
+            {passwordError ? <p id="profile-password-error" className="text-sm text-destructive" role="alert">{passwordError}</p> : null}
+            {passwordFeedback ? <p className="text-sm text-success" role="status" aria-live="polite">{passwordFeedback}</p> : null}
 
             <Button type="submit" className="w-full" disabled={saving}>
               {saving ? 'Updating password...' : 'Update Password'}

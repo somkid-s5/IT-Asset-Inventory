@@ -151,7 +151,7 @@ export default function PublicArticlePage() {
           </header>
 
           {/* Content */}
-          <MarkdownRenderer content={document.content} />
+          <MarkdownRenderer content={document.content} titleToOmit={document.title} />
 
           <footer className="mt-20 pt-10 border-t border-border/40 flex flex-col items-center gap-4 text-center">
             <div className="h-12 w-12 rounded-2xl bg-muted flex items-center justify-center mb-2">

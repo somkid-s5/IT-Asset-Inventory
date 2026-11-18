@@ -14,10 +14,25 @@ import { cn } from '@/lib/utils';
 interface MarkdownRendererProps {
   content: string;
   className?: string;
+  titleToOmit?: string;
 }
 
-export function MarkdownRenderer({ content, className }: MarkdownRendererProps) {
+function omitRepeatedLeadingTitle(content: string, title?: string) {
+  if (!title?.trim()) return content;
+  const match = /^\s{0,3}#\s+(.+?)\s*#*\s*(?:\r?\n|$)/.exec(content);
+  if (!match) return content;
+  const heading = match[1]
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[`*_~]/g, "")
+    .trim()
+    .toLocaleLowerCase();
+  if (heading !== title.trim().toLocaleLowerCase()) return content;
+  return content.slice(match[0].length).replace(/^\s*\r?\n/, "");
+}
+
+export function MarkdownRenderer({ content, className, titleToOmit }: MarkdownRendererProps) {
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const renderedContent = omitRepeatedLeadingTitle(content, titleToOmit);
 
   const handleCopy = (code: string) => {
     navigator.clipboard.writeText(code);
@@ -52,6 +67,7 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
                       {language}
                     </span>
                     <Button
+                      type="button"
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7 rounded-lg hover:bg-primary/20 text-muted-foreground hover:text-primary transition-colors"
@@ -107,7 +123,7 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
           }
         }}
       >
-        {content}
+        {renderedContent}
       </ReactMarkdown>
     </div>
   );

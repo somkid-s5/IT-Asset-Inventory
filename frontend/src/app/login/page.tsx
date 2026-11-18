@@ -1,6 +1,6 @@
 "use client"
 
-import { useRouter } from "next/navigation"
+import { useRouter, useSearchParams } from "next/navigation"
 import { useEffect, useState } from "react"
 import { ArrowRight, LockKeyhole, Sparkles } from "lucide-react"
 import { BrandMark } from "@/components/BrandMark"
@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useAuth } from "@/contexts/AuthContext"
+import { getSafeReturnTo as sanitizeReturnTo } from "@/lib/safe-return-to"
 import { toast } from "sonner"
 import apiClient from "@/services/api"
 import { useForm } from "react-hook-form"
@@ -20,6 +21,12 @@ const loginSchema = z.object({
 })
 
 type LoginFormData = z.infer<typeof loginSchema>
+
+function getSafeReturnTo(candidate: string | null) {
+  const origin =
+    typeof window === "undefined" ? "https://sysops.invalid" : window.location.origin
+  return sanitizeReturnTo(candidate, origin)
+}
 
 function getErrorMessage(error: unknown) {
   if (typeof error === "object" && error !== null && "response" in error) {
@@ -39,8 +46,11 @@ function getErrorMessage(error: unknown) {
 
 export default function LoginPage() {
   const router = useRouter()
+  const searchParams = useSearchParams()
+  const returnTo = getSafeReturnTo(searchParams.get("returnTo"))
   const { user, loading: authLoading, login } = useAuth()
   const [loading, setLoading] = useState(false)
+  const [loginError, setLoginError] = useState<string | null>(null)
 
   const {
     register,
@@ -52,19 +62,21 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (!authLoading && user) {
-      router.replace("/dashboard")
+      router.replace(returnTo ?? "/dashboard")
     }
-  }, [authLoading, router, user])
+  }, [authLoading, returnTo, router, user])
 
   const handleLogin = async (data: LoginFormData) => {
     setLoading(true)
+    setLoginError(null)
 
     try {
       const response = await apiClient.post("/auth/login", data)
-      login(response.data.user)
+      login(response.data.user, returnTo)
       toast.success("Signed in successfully")
     } catch (error: unknown) {
       const msg = getErrorMessage(error);
+      setLoginError(msg)
       toast.error(msg);
     } finally {
       setLoading(false)
@@ -95,9 +107,9 @@ export default function LoginPage() {
                   <LockKeyhole className="h-3.5 w-3.5 text-primary" />
                   Private team workspace
                 </p>
-                <h1 className="mt-6 max-w-md text-4xl font-semibold leading-[1.12] tracking-tight text-white">
+                <h2 className="mt-6 max-w-md text-4xl font-semibold leading-[1.12] tracking-tight text-white">
                   Your infrastructure,<br />clear and accountable.
-                </h1>
+                </h2>
                 <p className="mt-5 max-w-sm text-[15px] leading-7 text-white/65">
                   Keep assets, virtual machines, databases, ownership, and operational knowledge in one reliable place.
                 </p>
@@ -132,15 +144,20 @@ export default function LoginPage() {
                   <LockKeyhole className="h-3.5 w-3.5 text-primary" />
                   Secure access
                 </p>
-                <h2 className="mt-6 text-3xl font-semibold tracking-tight text-foreground">
-                  Welcome back
-                </h2>
+                <h1 className="mt-6 text-3xl font-semibold tracking-tight text-foreground">
+                  Sign in to SysOps
+                </h1>
                 <p className="mt-2.5 text-sm leading-6 text-muted-foreground">
                   Sign in with the account provided by your team administrator.
                 </p>
               </div>
 
               <form aria-label="Sign in" onSubmit={handleSubmit(handleLogin)} className="mt-8 space-y-5" noValidate>
+                {loginError && (
+                  <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive" role="alert">
+                    {loginError}
+                  </p>
+                )}
                 <div className="space-y-2">
                   <Label htmlFor="username" required>Username</Label>
                   <Input

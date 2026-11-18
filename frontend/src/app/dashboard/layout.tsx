@@ -1,7 +1,7 @@
 'use client';
 
 import { useAuth } from '@/contexts/AuthContext';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { AppLayout } from '@/components/AppLayout';
 import { useEffect } from 'react';
 
@@ -12,13 +12,17 @@ export default function DashboardLayout({
 }) {
     const { user, loading } = useAuth();
     const router = useRouter();
+    const pathname = usePathname();
+    const searchParams = useSearchParams();
 
     // Add effect to properly redirect when not logged in
     useEffect(() => {
         if (!loading && !user) {
-            router.replace('/login');
+            const query = searchParams.toString();
+            const returnTo = `${pathname}${query ? `?${query}` : ''}${window.location.hash}`;
+            router.replace(`/login?returnTo=${encodeURIComponent(returnTo)}`);
         }
-    }, [user, loading, router]);
+    }, [user, loading, pathname, router, searchParams]);
 
     if (loading || !user) {
         return (

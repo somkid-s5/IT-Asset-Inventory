@@ -28,6 +28,8 @@ export function CategoryManager() {
   const [isOpen, setIsOpen] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
   const [isInitializing, setIsInitializing] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const queryClient = useQueryClient();
 
   const { data: categories = [], isLoading, isError, refetch } = useQuery({
@@ -53,26 +55,36 @@ export function CategoryManager() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['kb-categories'] });
       setNewCategoryName('');
+      setCreateError(null);
       toast.success('Category created');
     },
-    onError: () => toast.error('Failed to create category'),
+    onError: () => {
+      setCreateError('Could not create this category. Your entry is still here; try again.');
+      toast.error('Failed to create category');
+    },
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => kbService.deleteCategory(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['kb-categories'] });
+      setDeleteError(null);
       toast.success('Category deleted');
     },
     onError: (error: any) => {
       const message = error.response?.data?.message || 'Failed to delete category';
+      setDeleteError(message);
       toast.error(message);
     },
   });
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCategoryName.trim()) return;
+    setCreateError(null);
+    if (!newCategoryName.trim()) {
+      setCreateError('Enter a category name.');
+      return;
+    }
     createMutation.mutate(newCategoryName);
   };
 
@@ -84,7 +96,7 @@ export function CategoryManager() {
           Manage Categories
         </Button>
       </DialogTrigger>
-      <DialogContent className="sm:max-w-[500px] rounded-[32px] border-2">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[500px] rounded-[32px] border-2">
         <DialogHeader>
           <DialogTitle className="text-xl font-black flex items-center gap-2">
             <FolderOpen className="h-5 w-5 text-primary" />
@@ -103,6 +115,7 @@ export function CategoryManager() {
                 <p className="text-[10px] text-muted-foreground leading-tight">Setup standard categories and expert samples.</p>
              </div>
              <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 onClick={handleInitialize}
@@ -117,10 +130,14 @@ export function CategoryManager() {
           {/* Create Form */}
           <form onSubmit={handleCreate} className="flex gap-2">
             <div className="flex-1">
+              <label htmlFor="new-category-name" className="sr-only">New category name</label>
               <Input
+                id="new-category-name"
                 placeholder="New category name..."
+                aria-invalid={!!createError}
+                aria-describedby={createError ? "new-category-error" : undefined}
                 value={newCategoryName}
-                onChange={(e) => setNewCategoryName(e.target.value)}
+                onChange={(e) => { setNewCategoryName(e.target.value); setCreateError(null); }}
                 className="h-10 rounded-xl bg-muted/50 border-border/40 text-sm"
               />
             </div>
@@ -133,6 +150,8 @@ export function CategoryManager() {
               {createMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
             </Button>
           </form>
+          {createError ? <p id="new-category-error" className="text-sm text-destructive" role="alert">{createError}</p> : null}
+          {deleteError ? <p className="text-sm text-destructive" role="alert">{deleteError}</p> : null}
 
           {/* List */}
           <div className="space-y-2 max-h-[300px] overflow-y-auto pr-2 custom-scrollbar">
@@ -172,10 +191,11 @@ export function CategoryManager() {
                     </div>
                   </div>
                   <Button
+                    type="button"
                     variant="ghost"
                     size="icon"
                     onClick={() => {
-                       if (window.confirm('Delete this category?')) {
+                       if (window.confirm(`Delete "${cat.name}"?`)) {
                          deleteMutation.mutate(cat.id);
                        }
                     }}

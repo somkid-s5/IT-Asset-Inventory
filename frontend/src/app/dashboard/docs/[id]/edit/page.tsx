@@ -35,6 +35,7 @@ import {
 } from "@/components/KnowledgeDocumentLinks";
 import { InventoryQueryStateView } from "@/components/inventory";
 import { useInventoryQueryState } from "@/lib/inventory-query-state";
+import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 
 const NotionEditor = dynamic(() => import("@/components/NotionEditor"), {
   ssr: false,
@@ -57,6 +58,7 @@ export default function EditArticlePage() {
   const { user, loading: authLoading } = useAuth();
   const canAuthor = user?.role === "ADMIN" || user?.role === "EDITOR";
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [isFormReady, setIsFormReady] = useState(false);
   const queryClient = useQueryClient();
 
@@ -71,6 +73,7 @@ export default function EditArticlePage() {
     vms: [],
     databases: [],
   });
+  const unsaved = useUnsavedChanges(canAuthor && isFormReady, { formData, links });
 
   const categoriesQuery = useQuery({
     queryKey: ["kb-categories"],
@@ -132,10 +135,11 @@ export default function EditArticlePage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.title || !formData.content || !formData.categoryId) {
-      toast.error("Please fill all required fields");
+      setFormError("Add a title, choose a category, and write document content before saving.");
       return;
     }
 
+    setFormError(null);
     setIsSubmitting(true);
     try {
       await kbService.updateDocument(id as string, {
@@ -148,10 +152,12 @@ export default function EditArticlePage() {
       queryClient.invalidateQueries({ queryKey: ["kb-document", id] });
       queryClient.invalidateQueries({ queryKey: ["kb-recent-documents"] });
       queryClient.invalidateQueries({ queryKey: ["kb-category"] });
+      queryClient.invalidateQueries({ queryKey: ["kb-document-search"] });
       toast.success("Document updated successfully");
       window.dispatchEvent(new Event("kb-document-saved"));
       router.push(`/dashboard/docs/${id}`);
     } catch (error) {
+      setFormError("Failed to update document. Your changes are still here; try again.");
       toast.error("Failed to update document");
     } finally {
       setIsSubmitting(false);
@@ -185,7 +191,7 @@ export default function EditArticlePage() {
           <Button
             type="button"
             variant="outline"
-            onClick={() => router.push(`/dashboard/docs/${id}`)}
+            onClick={() => { if (unsaved.confirmDiscard()) router.push(`/dashboard/docs/${id}`); }}
           >
             Return to Document
           </Button>
@@ -207,7 +213,7 @@ export default function EditArticlePage() {
           <Button
             type="button"
             variant="outline"
-            onClick={() => router.push(`/dashboard/docs/${id}`)}
+            onClick={() => { if (unsaved.confirmDiscard()) router.push(`/dashboard/docs/${id}`); }}
           >
             Return to Document
           </Button>
@@ -223,31 +229,41 @@ export default function EditArticlePage() {
       onRetry={() => void documentQuery.refetch()}
       loadingLabel="Loading document…"
     >
+      <form onSubmit={handleSubmit}>
       <div className="max-w-6xl mx-auto pb-12">
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+      {formError && (
+        <p className="mb-4 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive" role="alert">
+          {formError}
+        </p>
+      )}
+      <div className="sticky top-16 z-10 mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-border/60 bg-background/95 py-3 backdrop-blur">
         <div className="flex min-w-0 items-center gap-3">
           <Button
+            type="button"
             variant="ghost"
             size="icon"
-            onClick={() => router.back()}
+            aria-label="Return to document"
+            title="Return to document"
+            onClick={() => { if (unsaved.confirmDiscard()) router.back(); }}
             className="h-9 w-9 shrink-0 rounded-xl hover:bg-primary/10 transition-colors"
           >
             <ChevronLeft className="h-5 w-5" />
           </Button>
-          <h1 className="truncate text-xl font-black tracking-tight sm:text-2xl">
+          <h2 className="truncate text-xl font-black tracking-tight sm:text-2xl">
             Edit Document
-          </h1>
+          </h2>
         </div>
         <div className="flex items-center gap-3">
           <Button
+            type="button"
             variant="outline"
-            onClick={() => router.back()}
+            onClick={() => { if (unsaved.confirmDiscard()) router.back(); }}
             className="h-10 rounded-xl px-4 font-bold"
           >
             Cancel
           </Button>
           <Button
-            onClick={handleSubmit}
+            type="submit"
             disabled={isSubmitting}
             className="h-10 rounded-xl px-5 shadow-md shadow-primary/15 font-bold"
           >
@@ -261,19 +277,25 @@ export default function EditArticlePage() {
         </div>
       </div>
 
+      <p role="note" className="mb-4 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-xs text-muted-foreground">
+        Published documents can be opened by anyone who has the link, including people who are not signed in.
+      </p>
+
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
         <div className="min-w-0 space-y-5">
           <Card className="space-y-5 rounded-2xl border shadow-sm p-4 sm:p-5 bg-card">
             <div className="space-y-2 px-1">
-              <Label className="text-[10px] font-black uppercase tracking-[0.18em] text-muted-foreground">
+              <Label htmlFor="edit-document-title" className="text-[10px] font-black uppercase tracking-[0.18em] text-muted-foreground">
                 Document Title
               </Label>
               <Input
+                id="edit-document-title"
                 placeholder="Enter title..."
                 value={formData.title}
-                onChange={(e) =>
-                  setFormData({ ...formData, title: e.target.value })
-                }
+                onChange={(e) => {
+                  setFormError(null);
+                  setFormData({ ...formData, title: e.target.value });
+                }}
                 className="h-11 rounded-xl border-none bg-transparent px-0 text-xl font-black shadow-none focus-visible:ring-0 placeholder:text-muted-foreground/20 sm:text-2xl"
               />
             </div>
@@ -282,12 +304,14 @@ export default function EditArticlePage() {
               <div className="mb-3 flex w-fit items-center justify-between rounded-lg border border-border/40 bg-muted/50 p-1">
                 <TabsList className="bg-transparent h-8">
                   <TabsTrigger
+                    type="button"
                     value="write"
                     className="rounded-lg text-xs gap-2 font-bold uppercase tracking-tight data-[state=active]:bg-card data-[state=active]:text-primary"
                   >
                     <Layout className="h-3 w-3" /> Write
                   </TabsTrigger>
                   <TabsTrigger
+                    type="button"
                     value="preview"
                     className="rounded-lg text-xs gap-2 font-bold uppercase tracking-tight data-[state=active]:bg-card data-[state=active]:text-primary"
                   >
@@ -301,7 +325,10 @@ export default function EditArticlePage() {
                   <NotionEditor
                     initialContent={document.content}
                     onChange={(markdown) =>
-                      setFormData((prev) => ({ ...prev, content: markdown }))
+                      {
+                        setFormError(null);
+                        setFormData((prev) => ({ ...prev, content: markdown }));
+                      }
                     }
                   />
                 )}
@@ -334,11 +361,13 @@ export default function EditArticlePage() {
               </Label>
               <Select
                 value={formData.categoryId}
-                onValueChange={(val) =>
-                  setFormData({ ...formData, categoryId: val })
-                }
+                onValueChange={(val) => {
+                  setFormError(null);
+                  setFormData({ ...formData, categoryId: val });
+                }}
               >
                 <SelectTrigger
+                  type="button"
                   id="select-category"
                   className="h-10 rounded-xl border bg-card text-sm font-bold"
                 >
@@ -385,6 +414,7 @@ export default function EditArticlePage() {
         </div>
       </div>
       </div>
+      </form>
     </InventoryQueryStateView>
   );
 }

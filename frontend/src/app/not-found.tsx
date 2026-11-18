@@ -12,21 +12,21 @@ export default function NotFound() {
         <h1 className="font-display text-4xl font-semibold uppercase tracking-[0.08em] text-foreground">
           404
         </h1>
-        <h2 className="mt-3 text-xl font-medium text-foreground">ไม่พบหน้าดังกล่าว</h2>
+        <h2 className="mt-3 text-xl font-medium text-foreground">Page not found</h2>
         <p className="mt-2 text-sm text-muted-foreground">
-          หน้าเว็บที่คุณกำลังพยายามเข้าถึงไม่มีอยู่ในระบบ หรืออาจถูกย้ายไปยังตำแหน่งอื่นแล้ว
+          This page does not exist or may have moved.
         </p>
 
         <div className="mt-6 flex items-center justify-center gap-3">
           <Link href="/login">
             <Button variant="outline">
               <ArrowLeft className="mr-2 h-4 w-4" />
-              กลับสู่หน้าล็อกอิน
+              Back to login
             </Button>
           </Link>
           <Link href="/dashboard">
             <Button>
-              กลับสู่หน้าหลัก
+              Dashboard
             </Button>
           </Link>
         </div>

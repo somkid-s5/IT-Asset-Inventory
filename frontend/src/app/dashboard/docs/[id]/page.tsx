@@ -192,10 +192,6 @@ export default function ArticlePage() {
                 </div>
               </div>
 
-              <h1 className="text-3xl font-black leading-[1.1] tracking-tight sm:text-4xl lg:text-5xl">
-                {document.title}
-              </h1>
-
               <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border/40 pt-5">
                 <div className="flex min-w-0 items-center gap-3">
                   <div className="h-10 w-10 rounded-full bg-muted border border-border overflow-hidden">
@@ -244,7 +240,7 @@ export default function ArticlePage() {
             </header>
 
             {/* Markdown Content */}
-            <MarkdownRenderer content={document.content} />
+            <MarkdownRenderer content={document.content} titleToOmit={document.title} />
 
             <section className="mt-10 border-t border-border/40 pt-6">
               <div className="mb-3 flex items-center justify-between gap-3">

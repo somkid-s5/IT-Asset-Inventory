@@ -27,7 +27,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { DashboardSkeleton } from "@/components/Skeletons";
-import { InventoryQueryStateView } from "@/components/inventory";
+import { formatDateTime, InventoryQueryStateView } from "@/components/inventory";
 import { useInventoryQueryState } from "@/lib/inventory-query-state";
 import { containerVariants, itemVariants } from "@/lib/animations";
 
@@ -272,17 +272,21 @@ export default function DashboardPage() {
         variants={containerVariants}
         initial="hidden"
         animate="visible"
-        className="space-y-6"
+        className="flex flex-col gap-6"
       >
-        <section className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <section className="order-0 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-base font-semibold text-foreground">
               Inventory summary
             </h2>
             <p className="mt-1 text-[13px] text-muted-foreground">
-              Current non-archived inventory first, followed by work that needs
-              attention.
+              Review active exceptions and the latest inventory totals.
             </p>
+            {Math.max(overviewQuery.dataUpdatedAt, qualityQuery.dataUpdatedAt) > 0 ? (
+              <p className="mt-1 text-[11px] text-muted-foreground" aria-live="polite">
+                Last updated {formatDateTime(Math.max(overviewQuery.dataUpdatedAt, qualityQuery.dataUpdatedAt))} · local time
+              </p>
+            ) : null}
           </div>
           <Button
             variant="outline"
@@ -305,33 +309,34 @@ export default function DashboardPage() {
         </section>
 
         <motion.section
+          className="order-2"
           variants={itemVariants}
           aria-label="Inventory summary counts"
         >
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
             <SummaryCard
-              title="Applications"
+              title="Active Applications"
               value={data?.applications.active ?? 0}
               subtitle={`${data?.applications.archived ?? 0} archived`}
               icon={AppWindow}
               href="/dashboard/applications"
             />
             <SummaryCard
-              title="Physical Assets"
+              title="Physical Assets (not archived)"
               value={data?.assets.total ?? 0}
-              subtitle={`${data?.assets.active ?? 0} active status`}
+              subtitle={`${data?.assets.active ?? 0} ACTIVE · ${data?.assets.nonActive ?? 0} other status`}
               icon={Server}
               href="/dashboard/assets"
             />
             <SummaryCard
-              title="Virtual Machines"
+              title="Active Virtual Machines"
               value={data?.vm.activeInventory ?? 0}
-              subtitle={`${data?.vm.orphaned ?? 0} missing/deleted`}
+              subtitle={`${data?.vm.orphaned ?? 0} missing from source or deleted`}
               icon={Monitor}
               href="/dashboard/virtual-machines"
             />
             <SummaryCard
-              title="Databases"
+              title="Databases (not archived)"
               value={data?.databases.total ?? 0}
               subtitle={`${data?.databases.production ?? 0} PROD`}
               icon={Database}
@@ -348,6 +353,7 @@ export default function DashboardPage() {
         </motion.section>
 
         <motion.section
+          className="order-1"
           variants={itemVariants}
           aria-labelledby="needs-attention-title"
         >
@@ -377,10 +383,14 @@ export default function DashboardPage() {
             </CardHeader>
             <CardContent className="p-0">
               {qualityQuery.isError ? (
-                <div className="flex items-start gap-3 p-5 text-sm text-destructive">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                  Data Quality could not be loaded. Refresh the dashboard to
-                  retry.
+                <div className="flex flex-wrap items-center justify-between gap-3 p-5 text-sm text-destructive" role="alert">
+                  <div className="flex items-start gap-3">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>Data Quality could not be loaded. Retry this panel.</span>
+                  </div>
+                  <Button type="button" variant="outline" size="sm" onClick={() => void qualityQuery.refetch()} disabled={qualityQuery.isFetching}>
+                    {qualityQuery.isFetching ? "Retrying…" : "Retry Data Quality"}
+                  </Button>
                 </div>
               ) : attentionItems.length === 0 ? (
                 <div className="p-6 text-sm text-muted-foreground">
@@ -444,6 +454,7 @@ export default function DashboardPage() {
         </motion.section>
 
         <motion.section
+          className="order-3"
           variants={itemVariants}
           aria-labelledby="recently-updated-title"
         >

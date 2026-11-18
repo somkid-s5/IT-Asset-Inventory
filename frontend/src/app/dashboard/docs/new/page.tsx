@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, useSearchParams } from "next/navigation";
 import { usePageHeader } from "@/contexts/PageHeaderContext";
 import { useAuth } from "@/contexts/AuthContext";
@@ -35,6 +36,7 @@ import {
 } from "@/components/KnowledgeDocumentLinks";
 import { InventoryQueryStateView } from "@/components/inventory";
 import { useInventoryQueryState } from "@/lib/inventory-query-state";
+import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 
 const NotionEditor = dynamic(() => import("@/components/NotionEditor"), {
   ssr: false,
@@ -57,8 +59,10 @@ export default function ArticleFormPage() {
   const categoryParam = searchParams?.get("categoryId") ?? "";
   const { setHeader } = usePageHeader();
   const { user, loading: authLoading } = useAuth();
+  const queryClient = useQueryClient();
   const canAuthor = user?.role === "ADMIN" || user?.role === "EDITOR";
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const [formData, setFormData] = useState({
     title: "",
@@ -71,6 +75,7 @@ export default function ArticleFormPage() {
     vms: [],
     databases: [],
   });
+  const [articleHydrated, setArticleHydrated] = useState(false);
 
   const categoriesQuery = useQuery({
     queryKey: ["kb-categories"],
@@ -88,6 +93,10 @@ export default function ArticleFormPage() {
     enabled: !!editId,
   });
   const existingArticle = existingArticleQuery.data;
+  const unsaved = useUnsavedChanges(
+    canAuthor && (!editId || articleHydrated),
+    { formData, links },
+  );
   const existingArticleState = useInventoryQueryState(existingArticleQuery, {
     hasData: existingArticle !== undefined,
     hasRecords: Boolean(existingArticle),
@@ -110,6 +119,7 @@ export default function ArticleFormPage() {
         databases:
           existingArticle.databaseLinks?.map((link) => link.database.id) ?? [],
       });
+      setArticleHydrated(true);
     }
   }, [existingArticle]);
 
@@ -143,10 +153,11 @@ export default function ArticleFormPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.title || !formData.content || !formData.categoryId) {
-      toast.error("Please fill all required fields");
+      setFormError("Add a title, choose a category, and write document content before saving.");
       return;
     }
 
+    setFormError(null);
     setIsSubmitting(true);
     try {
       if (editId) {
@@ -168,8 +179,16 @@ export default function ArticleFormPage() {
         });
         toast.success("Document published");
       }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["kb-document-search"] }),
+        queryClient.invalidateQueries({ queryKey: ["kb-recent-documents"] }),
+        queryClient.invalidateQueries({ queryKey: ["kb-categories"] }),
+        queryClient.invalidateQueries({ queryKey: ["kb-category"] }),
+        ...(editId ? [queryClient.invalidateQueries({ queryKey: ["kb-document", editId] })] : []),
+      ]);
       router.push("/dashboard/docs");
     } catch (error) {
+      setFormError("Failed to save document. Your draft is still here; try again.");
       toast.error("Failed to save document");
     } finally {
       setIsSubmitting(false);
@@ -202,7 +221,7 @@ export default function ArticleFormPage() {
           <Button
             type="button"
             variant="outline"
-            onClick={() => router.push("/dashboard/docs")}
+            onClick={() => { if (unsaved.confirmDiscard()) router.push("/dashboard/docs"); }}
           >
             Return to Knowledge Base
           </Button>
@@ -228,7 +247,7 @@ export default function ArticleFormPage() {
           <Button
             type="button"
             variant="outline"
-            onClick={() => router.push("/dashboard/docs")}
+            onClick={() => { if (unsaved.confirmDiscard()) router.push("/dashboard/docs"); }}
           >
             Return to Knowledge Base
           </Button>
@@ -252,23 +271,32 @@ export default function ArticleFormPage() {
       }}
       loadingLabel="Loading documentation categories…"
     >
+      <form onSubmit={handleSubmit}>
       <div className="max-w-6xl mx-auto pb-12">
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+      {formError && (
+        <p className="mb-4 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive" role="alert">
+          {formError}
+        </p>
+      )}
+      <div className="sticky top-16 z-10 mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-border/60 bg-background/95 py-3 backdrop-blur">
         <div className="flex min-w-0 items-center gap-3">
           <Button
+            type="button"
             variant="ghost"
             size="icon"
-            onClick={() => router.back()}
+            aria-label="Return to documentation list"
+            title="Return to documentation list"
+            onClick={() => { if (unsaved.confirmDiscard()) router.back(); }}
             className="h-9 w-9 shrink-0 rounded-xl"
           >
             <ChevronLeft className="h-5 w-5" />
           </Button>
-          <h1 className="truncate text-xl sm:text-2xl font-black">
+          <h2 className="truncate text-xl sm:text-2xl font-black">
             {editId ? "Edit Document" : "Write Documentation"}
-          </h1>
+          </h2>
         </div>
         <Button
-          onClick={handleSubmit}
+          type="submit"
           disabled={isSubmitting}
           className="h-10 rounded-xl px-5 shadow-md shadow-primary/15 font-bold"
         >
@@ -281,19 +309,27 @@ export default function ArticleFormPage() {
         </Button>
       </div>
 
+      <p role="note" className="mb-4 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-xs text-muted-foreground">
+        Published documents can be opened by anyone who has the link, including people who are not signed in.
+      </p>
+
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
         {/* Editor Main */}
         <div className="min-w-0 space-y-5">
           <Card className="space-y-5 rounded-2xl border shadow-sm p-4 sm:p-5 bg-card">
             <div className="space-y-2">
-              <Label className="ml-1 text-[10px] font-black uppercase tracking-[0.18em] text-muted-foreground">
+              <Label htmlFor="document-title" className="ml-1 text-[10px] font-black uppercase tracking-[0.18em] text-muted-foreground">
                 Document Title
               </Label>
               <Input
+                id="document-title"
                 placeholder="e.g. How to configure the core switch..."
                 value={formData.title}
                 onChange={(e) =>
-                  setFormData({ ...formData, title: e.target.value })
+                  {
+                    setFormError(null);
+                    setFormData({ ...formData, title: e.target.value });
+                  }
                 }
                 className="h-11 rounded-xl border-none bg-transparent px-0 text-xl font-black shadow-none focus-visible:ring-0 sm:text-2xl"
               />
@@ -303,12 +339,14 @@ export default function ArticleFormPage() {
               <div className="mb-3 flex w-fit items-center justify-between rounded-lg bg-muted/50 p-1">
                 <TabsList className="bg-transparent h-8">
                   <TabsTrigger
+                    type="button"
                     value="write"
                     className="rounded-lg text-xs gap-2"
                   >
                     <Layout className="h-3 w-3" /> Write
                   </TabsTrigger>
                   <TabsTrigger
+                    type="button"
                     value="preview"
                     className="rounded-lg text-xs gap-2"
                   >
@@ -320,7 +358,10 @@ export default function ArticleFormPage() {
               <TabsContent value="write" className="mt-0">
                 <NotionEditor
                   onChange={(markdown) =>
-                    setFormData((prev) => ({ ...prev, content: markdown }))
+                    {
+                      setFormError(null);
+                      setFormData((prev) => ({ ...prev, content: markdown }));
+                    }
                   }
                 />
               </TabsContent>
@@ -353,10 +394,14 @@ export default function ArticleFormPage() {
               <Select
                 value={formData.categoryId}
                 onValueChange={(val) =>
-                  setFormData({ ...formData, categoryId: val })
+                  {
+                    setFormError(null);
+                    setFormData({ ...formData, categoryId: val });
+                  }
                 }
               >
                 <SelectTrigger
+                  type="button"
                   id="select-category"
                   className="h-10 rounded-xl border bg-card text-sm font-bold shadow-sm"
                 >
@@ -389,6 +434,7 @@ export default function ArticleFormPage() {
         </div>
       </div>
       </div>
+      </form>
     </InventoryQueryStateView>
   );
 }
