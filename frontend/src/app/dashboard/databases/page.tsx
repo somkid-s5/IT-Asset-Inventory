@@ -124,6 +124,10 @@ export default function DbPage() {
   const initialEnvironment = searchParams.get(
     "environment",
   ) as DatabaseEnvironment | null;
+  const hostAssetId = searchParams.get("hostAssetId") ?? "";
+  const hostVmId = searchParams.get("hostVmId") ?? "";
+  const hostLabel = searchParams.get("hostLabel")?.trim() ?? "";
+  const hasHostFilter = Boolean(hostAssetId || hostVmId);
   const [showArchived, setShowArchived] = useState(
     () => searchParams.get("archived") === "true",
   );
@@ -162,6 +166,8 @@ export default function DbPage() {
       showArchived,
       activeSort?.id,
       activeSort?.desc,
+      hostAssetId,
+      hostVmId,
     ],
     queryFn: async () => {
       const response = await api.get<DatabaseInventoryListResponse>(
@@ -176,6 +182,8 @@ export default function DbPage() {
             includeArchived: showArchived ? "true" : undefined,
             sortBy: activeSort?.id,
             sortDir: activeSort?.desc ? "desc" : "asc",
+            hostAssetId: hostAssetId || undefined,
+            hostVmId: hostVmId || undefined,
           },
         },
       );
@@ -232,7 +240,7 @@ export default function DbPage() {
   }, [searchTerm, activeEnvironment, showArchived, sorting]);
 
   const hasActiveDatabaseFilter =
-    Boolean(searchTerm.trim()) || activeEnvironment !== "ALL" || showArchived;
+    Boolean(searchTerm.trim()) || activeEnvironment !== "ALL" || showArchived || hasHostFilter;
   const queryState = useInventoryQueryState(databaseQuery,
     {
       hasData: databasePage !== undefined,
@@ -316,11 +324,20 @@ export default function DbPage() {
         id: "host",
         accessorFn: (row) => getHostLabel(row),
         header: "Host",
-        cell: ({ row }) => (
-          <span className="font-mono text-[11px] opacity-70 tabular-nums">
-            {getHostLabel(row.original) || "--"}
-          </span>
-        ),
+        cell: ({ row }) => {
+          const database = row.original;
+          const label = getHostLabel(database) || "--";
+          const href = database.hostAsset
+            ? `/dashboard/assets/${database.hostAsset.id}`
+            : database.hostVm
+              ? `/dashboard/virtual-machines/${database.hostVm.id}`
+              : null;
+          return href ? (
+            <Link href={href} onClick={(event) => event.stopPropagation()} className="font-mono text-[11px] text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2">{label}</Link>
+          ) : (
+            <span className="font-mono text-[11px] opacity-70 tabular-nums">{label}</span>
+          );
+        },
       },
       {
         id: "connection",
@@ -615,6 +632,25 @@ export default function DbPage() {
         </div>
       </div>
 
+      {hasHostFilter && (
+        <div
+          role="status"
+          className="flex flex-col gap-2 rounded-xl border border-border/70 bg-muted/30 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
+        >
+          <span>
+            Showing databases hosted by {hostLabel || (hostAssetId ? "the selected Asset" : "the selected VM")}.
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => router.replace("/dashboard/databases")}
+          >
+            Clear host filter
+          </Button>
+        </div>
+      )}
+
       <Card className="gap-0 overflow-hidden rounded-2xl border border-border/80 bg-card p-0 shadow-md">
         <div className="flex flex-col gap-3 border-b border-border bg-muted/80 p-3 sm:p-4 md:flex-row md:items-center md:justify-between">
           <div className="no-scrollbar flex max-w-full items-center gap-1 overflow-x-auto rounded-xl bg-muted/50 p-1">
@@ -727,10 +763,20 @@ export default function DbPage() {
                   ? "No archived databases match your current search or environment filter."
                   : "No databases match your current search or filter criteria."
               }
+              action={{
+                label: "Clear search and filters",
+                onClick: () => {
+                  setSearchTerm("");
+                  setActiveEnvironment("ALL");
+                  setShowArchived(false);
+                  table.setPageIndex(0);
+                  if (hasHostFilter) router.replace("/dashboard/databases");
+                },
+              }}
             />
           }
         >
-        <div className="overflow-x-auto">
+        <div className="hidden overflow-x-auto xl:block">
           <Table className="min-w-[980px]">
             <TableHeader className="bg-transparent">
               {table.getHeaderGroups().map((headerGroup) => (
@@ -775,6 +821,38 @@ export default function DbPage() {
           </Table>
         </div>
 
+        <div className="space-y-3 p-3 xl:hidden" role="list" aria-label="Databases">
+          {table.getRowModel().rows.map((row) => {
+            const db = row.original;
+            const actionCell = row.getVisibleCells().find((cell) => cell.column.id === "actions");
+            const statusMeta = getInventoryBadgeMeta("record-status", db.status);
+            return (
+              <article key={row.id} role="listitem" className="space-y-3 rounded-xl border border-border/70 bg-card p-3 shadow-sm">
+                <div className="flex min-w-0 items-start justify-between gap-3">
+                  <div className="flex min-w-0 items-start gap-3">
+                    <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-muted/30 text-muted-foreground"><Database className="h-4 w-4" /></div>
+                    <div className="min-w-0">
+                      <Link href={`/dashboard/databases/${db.id}`} className="block break-words font-semibold text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2">{db.name}</Link>
+                      <p className="mt-1 text-xs text-muted-foreground">{db.engine}{db.version ? ` · ${db.version}` : ""}</p>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <Badge variant="neutral" className="uppercase tracking-wider">{db.environment}</Badge>
+                    <Badge variant="outline" className={cn("text-[10px] font-semibold", statusMeta.tone === "success" ? "border-success/30 bg-success/10 text-success" : statusMeta.tone === "warning" ? "border-warning/30 bg-warning/10 text-warning" : "border-border/50 bg-muted/10 text-muted-foreground")}>{statusMeta.label}</Badge>
+                  </div>
+                </div>
+                <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border/60 pt-3 text-xs">
+                  <div><dt className="text-muted-foreground">Host</dt><dd className="mt-0.5 break-words font-medium text-foreground">{db.hostAsset ? <Link href={`/dashboard/assets/${db.hostAsset.id}`} className="text-primary underline-offset-4 hover:underline">{getHostLabel(db)}</Link> : db.hostVm ? <Link href={`/dashboard/virtual-machines/${db.hostVm.id}`} className="text-primary underline-offset-4 hover:underline">{getHostLabel(db)}</Link> : getHostLabel(db) || "Not linked"}</dd></div>
+                  <div><dt className="text-muted-foreground">IP &amp; port</dt><dd className="mt-0.5 break-all font-mono text-foreground">{db.port ? `${db.ipAddress || "—"}:${db.port}` : db.ipAddress || "Not recorded"}</dd></div>
+                  <div><dt className="text-muted-foreground">Accounts</dt><dd className="mt-0.5 font-medium text-foreground">{db.accountsCount}</dd></div>
+                  {db.needsContext ? <div className="col-span-2"><span className="inline-flex rounded-md border border-warning/30 bg-warning/10 px-2 py-1 text-[11px] font-semibold text-warning">Needs context</span></div> : null}
+                </dl>
+                {actionCell ? <div className="flex justify-end border-t border-border/60 pt-2">{flexRender(actionCell.column.columnDef.cell, actionCell.getContext())}</div> : null}
+              </article>
+            );
+          })}
+        </div>
+
         <div className="flex flex-col gap-3 border-t border-border/50 bg-muted/10 p-3 sm:flex-row sm:items-center sm:justify-between sm:p-4">
           <div className="text-xs text-muted-foreground">
             Total {databasePage?.total ?? 0} items
@@ -783,6 +861,7 @@ export default function DbPage() {
             <div className="flex items-center gap-2">
               <p className="text-xs font-medium">Rows per page</p>
               <select
+                aria-label="Rows per page"
                 value={table.getState().pagination.pageSize}
                 onChange={(e) => table.setPageSize(Number(e.target.value))}
                 className="h-8 w-16 rounded-md border border-border bg-card text-xs focus:ring-1 focus:ring-primary outline-none"

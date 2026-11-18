@@ -3,7 +3,7 @@
 export const dynamic = 'force-dynamic';
 
 import type { ReactNode } from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePageHeader } from '@/contexts/PageHeaderContext';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -38,6 +38,7 @@ import {
 } from '@tanstack/react-table';
 import { motion } from 'framer-motion';
 import { useQuery } from '@tanstack/react-query';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { fadeInUp } from '@/lib/animations';
 
 type InventoryView = 'PENDING' | 'ACTIVE' | 'ORPHANED' | 'ARCHIVED';
@@ -129,6 +130,9 @@ export default function VmPage() {
   const [selectedDiscovery, setSelectedDiscovery] = useState<VmDiscoveryItem | null>(null);
   const [pendingDialogOpen, setPendingDialogOpen] = useState(false);
   const [openingPendingId, setOpeningPendingId] = useState<string | null>(null);
+  const pendingSelectionRequest = useRef(0);
+  const [archiveTarget, setArchiveTarget] = useState<{ id: string; name: string } | null>(null);
+  const [isArchiving, setIsArchiving] = useState(false);
 
   const updateUrl = useCallback((updates: Record<string, string | undefined>) => {
     const params = new URLSearchParams(searchParams.toString());
@@ -181,17 +185,23 @@ export default function VmPage() {
   }, [setHeader]);
 
   const openPendingSetup = useCallback(async (id: string) => {
+    const requestId = ++pendingSelectionRequest.current;
+    if (user?.role === 'VIEWER') {
+      router.push(`/dashboard/virtual-machines/sources/${id}`);
+      return;
+    }
     try {
       setOpeningPendingId(id);
       const discovery = await getVmDiscovery(id);
+      if (requestId !== pendingSelectionRequest.current) return;
       setSelectedDiscovery(discovery);
       setPendingDialogOpen(true);
     } catch {
-      toast.error('Failed to open VM setup');
+      if (requestId === pendingSelectionRequest.current) toast.error('Failed to open VM setup. Retry the selected VM.');
     } finally {
-      setOpeningPendingId(null);
+      if (requestId === pendingSelectionRequest.current) setOpeningPendingId(null);
     }
-  }, []);
+  }, [router, user?.role]);
 
   const openInventoryDetail = useCallback((id: string) => {
     router.push(`/dashboard/virtual-machines/${id}`);
@@ -257,10 +267,17 @@ export default function VmPage() {
       await archiveVmInventory(id);
       toast.success('VM archived successfully');
       void refetch();
+      return true;
     } catch (error: any) {
       toast.error(error?.response?.data?.message || 'Failed to archive VM');
+      return false;
     }
   }, [refetch]);
+
+  const requestArchive = useCallback((id: string) => {
+    const vm = inventory.find((item) => item.id === id);
+    setArchiveTarget({ id, name: vm?.systemName || vm?.name || 'this virtual machine' });
+  }, [inventory]);
 
   const handleRestore = useCallback(async (id: string) => {
     try {
@@ -316,9 +333,9 @@ export default function VmPage() {
 
       <Card className="gap-0 overflow-hidden rounded-2xl border border-border/80 bg-card p-0 shadow-md">
         {activeView === 'PENDING' ? (
-          <PendingTable data={pendingQueue} queryState={queryState} onRetry={() => void refetch()} onOpen={openPendingSetup} openingId={openingPendingId} searchTerm={searchTerm} onSearchChange={handleSearchChange} view={activeView} setView={handleViewChange} stats={stats} page={selectedPage?.page ?? page} pageSize={selectedPage?.limit ?? pageSize} total={selectedPage?.total ?? 0} onPageChange={handlePageChange} onPageSizeChange={handlePageSizeChange} sortBy={sortBy} sortDir={sortDir} onSortChange={handleSortChange} environment={environment} onEnvironmentChange={handleEnvironmentChange} />
+          <PendingTable data={pendingQueue} queryState={queryState} onRetry={() => void refetch()} onOpen={openPendingSetup} openingId={openingPendingId} canSetup={user?.role === 'ADMIN' || user?.role === 'EDITOR'} searchTerm={searchTerm} onSearchChange={handleSearchChange} view={activeView} setView={handleViewChange} stats={stats} page={selectedPage?.page ?? page} pageSize={selectedPage?.limit ?? pageSize} total={selectedPage?.total ?? 0} onPageChange={handlePageChange} onPageSizeChange={handlePageSizeChange} sortBy={sortBy} sortDir={sortDir} onSortChange={handleSortChange} environment={environment} onEnvironmentChange={handleEnvironmentChange} />
         ) : activeView === 'ACTIVE' ? (
-          <ActiveTable data={activeQueue} queryState={queryState} onRetry={() => void refetch()} onOpen={openInventoryDetail} onArchive={user?.role === 'ADMIN' ? handleArchive : undefined} searchTerm={searchTerm} onSearchChange={handleSearchChange} view={activeView} setView={handleViewChange} stats={stats} page={selectedPage?.page ?? page} pageSize={selectedPage?.limit ?? pageSize} total={selectedPage?.total ?? 0} onPageChange={handlePageChange} onPageSizeChange={handlePageSizeChange} sortBy={sortBy} sortDir={sortDir} onSortChange={handleSortChange} environment={environment} onEnvironmentChange={handleEnvironmentChange} />
+          <ActiveTable data={activeQueue} queryState={queryState} onRetry={() => void refetch()} onOpen={openInventoryDetail} onArchive={user?.role === 'ADMIN' ? requestArchive : undefined} searchTerm={searchTerm} onSearchChange={handleSearchChange} view={activeView} setView={handleViewChange} stats={stats} page={selectedPage?.page ?? page} pageSize={selectedPage?.limit ?? pageSize} total={selectedPage?.total ?? 0} onPageChange={handlePageChange} onPageSizeChange={handlePageSizeChange} sortBy={sortBy} sortDir={sortDir} onSortChange={handleSortChange} environment={environment} onEnvironmentChange={handleEnvironmentChange} />
         ) : activeView === 'ORPHANED' ? (
           <OrphanedTable data={orphanedQueue} queryState={queryState} onRetry={() => void refetch()} onOpen={openInventoryDetail} searchTerm={searchTerm} onSearchChange={handleSearchChange} view={activeView} setView={handleViewChange} stats={stats} page={selectedPage?.page ?? page} pageSize={selectedPage?.limit ?? pageSize} total={selectedPage?.total ?? 0} onPageChange={handlePageChange} onPageSizeChange={handlePageSizeChange} sortBy={sortBy} sortDir={sortDir} onSortChange={handleSortChange} environment={environment} onEnvironmentChange={handleEnvironmentChange} />
         ) : (
@@ -336,6 +353,25 @@ export default function VmPage() {
           onSuccess={() => void refetch()}
         />
       )}
+
+      <Dialog open={Boolean(archiveTarget)} onOpenChange={(open) => !open && !isArchiving && setArchiveTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Archive {archiveTarget?.name}?</DialogTitle>
+            <DialogDescription>This removes the VM from Active Inventory. An Administrator can restore it later.</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setArchiveTarget(null)} disabled={isArchiving}>Cancel</Button>
+            <Button variant="destructive" disabled={isArchiving} onClick={async () => {
+              if (!archiveTarget) return;
+              setIsArchiving(true);
+              const archived = await handleArchive(archiveTarget.id);
+              setIsArchiving(false);
+              if (archived) setArchiveTarget(null);
+            }}>{isArchiving ? 'Archiving…' : 'Archive VM'}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </motion.div>
   );
 }
@@ -587,7 +623,7 @@ function TablePaginationFooter({ page, pageSize, total, onPageChange, onPageSize
 // -------------------------------------------------------------
 // PENDING TABLE
 // -------------------------------------------------------------
-function PendingTable({ data, queryState, onRetry, onOpen, openingId, searchTerm, onSearchChange, view, setView, stats, page, pageSize, total, onPageChange, onPageSizeChange, sortBy, sortDir, onSortChange, environment, onEnvironmentChange }: any) {
+function PendingTable({ data, queryState, onRetry, onOpen, openingId, canSetup, searchTerm, onSearchChange, view, setView, stats, page, pageSize, total, onPageChange, onPageSizeChange, sortBy, sortDir, onSortChange, environment, onEnvironmentChange }: any) {
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({});
   
   const columns = useMemo<ColumnDef<VmDiscoveryItem>[]>(() => [
@@ -613,12 +649,12 @@ function PendingTable({ data, queryState, onRetry, onOpen, openingId, searchTerm
         <div className="text-right">
           <Button size="sm" variant="secondary" className="h-8 shadow-none" onClick={() => onOpen(row.original.id)} disabled={openingId === row.original.id}>
             {openingId === row.original.id ? <RefreshCw className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
-            Setup
+            {canSetup ? 'Setup' : 'Details'}
           </Button>
         </div>
       )
     }
-  ], [openingId, onOpen]);
+  ], [openingId, onOpen, canSetup]);
 
   const table = useReactTable({
     data, columns, state: { columnVisibility },
@@ -630,7 +666,7 @@ function PendingTable({ data, queryState, onRetry, onOpen, openingId, searchTerm
     <>
       <TableHeaderToolbar table={table} view={view} setView={setView} stats={stats} searchTerm={searchTerm} onSearchChange={onSearchChange} sortBy={sortBy} sortDir={sortDir} onSortChange={onSortChange} environment={environment} onEnvironmentChange={onEnvironmentChange} />
       <VmQueryStateContent queryState={queryState} onRetry={onRetry} view={view}>
-      <div className="overflow-x-auto">
+      <div className="hidden overflow-x-auto lg:block">
         <Table className="min-w-[780px]">
           <TableHeader className="bg-transparent">
             {table.getHeaderGroups().map((hg: any) => (
@@ -649,6 +685,32 @@ function PendingTable({ data, queryState, onRetry, onOpen, openingId, searchTerm
             ))}
           </TableBody>
         </Table>
+      </div>
+      <div className="space-y-3 lg:hidden" role="list" aria-label="Pending virtual machines">
+        {table.getRowModel().rows.map((row: any) => {
+          const item = row.original as VmDiscoveryItem;
+          const actionCell = row.getVisibleCells().find((cell: any) => cell.column.id === "actions");
+          const discoveryLabel = item.state === "READY_TO_PROMOTE" ? "Ready to promote" : item.state === "DRIFTED" ? "Changed since review" : "Needs context";
+          return (
+            <article key={row.id} role="listitem" className="space-y-3 rounded-xl border border-border/70 bg-card p-3 shadow-sm">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="break-words font-semibold text-foreground">{item.systemName || item.name}</h3>
+                  <p className="mt-1 break-words text-xs text-muted-foreground">{item.name}</p>
+                </div>
+                <Badge variant={item.state === "READY_TO_PROMOTE" ? "success" : "warning"}>{discoveryLabel}</Badge>
+              </div>
+              <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border/60 pt-3 text-xs">
+                <div><dt className="text-muted-foreground">IP address</dt><dd className="mt-0.5 break-all font-mono text-foreground">{item.primaryIp || "Not reported"}</dd></div>
+                <div><dt className="text-muted-foreground">Power</dt><dd className="mt-0.5">{getPowerStateBadge(item.powerState)}</dd></div>
+                <div><dt className="text-muted-foreground">Source</dt><dd className="mt-0.5 break-words text-foreground">{item.sourceName}</dd></div>
+                <div><dt className="text-muted-foreground">Host</dt><dd className="mt-0.5 break-words text-foreground">{item.host || "Not reported"}</dd></div>
+                <div className="col-span-2"><dt className="text-muted-foreground">Review completeness</dt><dd className="mt-0.5 text-foreground">{item.completeness}% · {item.missingFields.length ? `${item.missingFields.length} fields need attention` : "No required fields missing"}</dd></div>
+              </dl>
+              {actionCell ? <div className="flex justify-end border-t border-border/60 pt-2">{flexRender(actionCell.column.columnDef.cell, actionCell.getContext())}</div> : null}
+            </article>
+          );
+        })}
       </div>
       <TablePaginationFooter page={page} pageSize={pageSize} total={total} onPageChange={onPageChange} onPageSizeChange={onPageSizeChange} />
       </VmQueryStateContent>
@@ -723,7 +785,7 @@ function ActiveTable({ data, queryState, onRetry, onOpen, onArchive, searchTerm,
     <>
       <TableHeaderToolbar table={table} view={view} setView={setView} stats={stats} searchTerm={searchTerm} onSearchChange={onSearchChange} sortBy={sortBy} sortDir={sortDir} onSortChange={onSortChange} environment={environment} onEnvironmentChange={onEnvironmentChange} />
       <VmQueryStateContent queryState={queryState} onRetry={onRetry} view={view}>
-      <div className="overflow-x-auto">
+      <div className="hidden overflow-x-auto 2xl:block">
         <Table className="min-w-[1120px]">
           <TableHeader className="bg-muted/30">
             {table.getHeaderGroups().map(hg => (
@@ -744,6 +806,31 @@ function ActiveTable({ data, queryState, onRetry, onOpen, onArchive, searchTerm,
             ))}
           </TableBody>
         </Table>
+      </div>
+      <div className="space-y-3 2xl:hidden" role="list" aria-label="Active virtual machines">
+        {table.getRowModel().rows.map((row) => {
+          const vm = row.original as VmInventoryItem;
+          const actionCell = row.getVisibleCells().find((cell) => cell.column.id === "actions");
+          return (
+            <article key={row.id} role="listitem" className="space-y-3 rounded-xl border border-border/70 bg-card p-3 shadow-sm">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <button type="button" className="break-words text-left font-semibold text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2" onClick={() => onOpen(vm.id)}>{vm.systemName}</button>
+                  <p className="mt-1 break-words text-xs text-muted-foreground">{vm.name}</p>
+                </div>
+                <EnvironmentBadge value={vm.environment} className="shrink-0 text-[10px] font-bold" />
+              </div>
+              <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border/60 pt-3 text-xs">
+                <div><dt className="text-muted-foreground">IP address</dt><dd className="mt-0.5 break-all font-mono text-foreground">{vm.primaryIp || "Not recorded"}</dd></div>
+                <div><dt className="text-muted-foreground">Power</dt><dd className="mt-0.5">{getPowerStateBadge(vm.powerState)}</dd></div>
+                <div><dt className="text-muted-foreground">Resources</dt><dd className="mt-0.5 font-mono text-foreground">{vm.cpuCores} vCPU · {vm.memoryGb} GB RAM · {vm.storageGb} GB</dd></div>
+                <div><dt className="text-muted-foreground">Guest OS</dt><dd className="mt-0.5 break-words text-foreground">{vm.guestOs || "Not reported"}</dd></div>
+                <div className="col-span-2"><dt className="text-muted-foreground">Source</dt><dd className="mt-0.5 break-words text-foreground">{vm.vcenterName || "Source not reported"}</dd></div>
+              </dl>
+              {actionCell ? <div className="flex justify-end border-t border-border/60 pt-2">{flexRender(actionCell.column.columnDef.cell, actionCell.getContext())}</div> : null}
+            </article>
+          );
+        })}
       </div>
       <TablePaginationFooter page={page} pageSize={pageSize} total={total} onPageChange={onPageChange} onPageSizeChange={onPageSizeChange} />
       </VmQueryStateContent>
@@ -799,7 +886,7 @@ function OrphanedTable({ data, queryState, onRetry, archived = false, onRestore,
     <>
       <TableHeaderToolbar table={table} view={view} setView={setView} stats={stats} searchTerm={searchTerm} onSearchChange={onSearchChange} sortBy={sortBy} sortDir={sortDir} onSortChange={onSortChange} environment={environment} onEnvironmentChange={onEnvironmentChange} />
       <VmQueryStateContent queryState={queryState} onRetry={onRetry} view={view}>
-      <div className="overflow-x-auto">
+      <div className="hidden overflow-x-auto lg:block">
         <Table className="min-w-[820px]">
           <TableHeader className="bg-muted/30">
             {table.getHeaderGroups().map(hg => (
@@ -820,6 +907,29 @@ function OrphanedTable({ data, queryState, onRetry, archived = false, onRestore,
             ))}
           </TableBody>
         </Table>
+      </div>
+      <div className="space-y-3 lg:hidden" role="list" aria-label={archived ? "Archived virtual machines" : "Virtual machines missing from source"}>
+        {table.getRowModel().rows.map((row: any) => {
+          const vm = row.original;
+          const actionCell = row.getVisibleCells().find((cell: any) => cell.column.id === "actions");
+          return (
+            <article key={row.id} role="listitem" className="space-y-3 rounded-xl border border-border/70 bg-card p-3 shadow-sm">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <button type="button" className="break-words text-left font-semibold text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2" onClick={() => onOpen(vm.id)}>{vm.displayName || vm.name}</button>
+                  <p className="mt-1 break-words text-xs text-muted-foreground">{vm.name}</p>
+                </div>
+                <Badge variant={archived ? "neutral" : "danger"}>{archived ? "Archived" : "Missing from source"}</Badge>
+              </div>
+              <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border/60 pt-3 text-xs">
+                <div><dt className="text-muted-foreground">IP address</dt><dd className="mt-0.5 break-all font-mono text-foreground">{vm.primaryIp || "Not recorded"}</dd></div>
+                <div><dt className="text-muted-foreground">Source</dt><dd className="mt-0.5 break-words text-foreground">{vm.sourceName || "Unknown source"}</dd></div>
+                <div className="col-span-2"><dt className="text-muted-foreground">Last seen</dt><dd className="mt-0.5 text-foreground">{vm.lastSeen || "Not recorded"}</dd></div>
+              </dl>
+              {actionCell ? <div className="flex justify-end border-t border-border/60 pt-2">{flexRender(actionCell.column.columnDef.cell, actionCell.getContext())}</div> : null}
+            </article>
+          );
+        })}
       </div>
       <TablePaginationFooter page={page} pageSize={pageSize} total={total} onPageChange={onPageChange} onPageSizeChange={onPageSizeChange} />
       </VmQueryStateContent>
