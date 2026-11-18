@@ -99,6 +99,7 @@ export function DatabaseFormDialog({
   onSuccess,
 }: DatabaseFormDialogProps) {
   const [loading, setLoading] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [formData, setFormData] = useState(DEFAULT_FORM);
   const { confirmDiscard, reset } = useUnsavedChanges(open, formData);
   const requestClose = () => {
@@ -128,6 +129,7 @@ export function DatabaseFormDialog({
     if (!open) {
       return;
     }
+    setSubmitError(null);
 
     if (!databaseToEdit) {
       setFormData(DEFAULT_FORM);
@@ -254,25 +256,26 @@ export function DatabaseFormDialog({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    setSubmitError(null);
 
     if (hostMode === "TEXT" && !formData.host.trim()) {
-      toast.error("Enter a host name or choose a Host Asset / Host VM");
+      setSubmitError("Enter a host name or choose a Host Asset / Host VM.");
       return;
     }
     if (hostMode === "ASSET" && !hostAssetId) {
-      toast.error("Choose a Host Asset");
+      setSubmitError("Choose a Host Asset.");
       return;
     }
     if (hostMode === "VM" && !hostVmId) {
-      toast.error("Choose a Host VM");
+      setSubmitError("Choose a Host VM.");
       return;
     }
 
     const validAccounts = accounts.filter((account) => account.username.trim());
     for (const account of validAccounts) {
       if (!account.id && !account.password) {
-        toast.error(
-          `Password is required for new account ${account.username.trim()}`,
+        setSubmitError(
+          `Enter a password for new account ${account.username.trim()}.`,
         );
         return;
       }
@@ -280,8 +283,8 @@ export function DatabaseFormDialog({
         account.scope === "LOGICAL_DATABASES" &&
         (account.logicalDatabaseIds?.length ?? 0) === 0
       ) {
-        toast.error(
-          `Choose at least one Logical Database for account ${account.username.trim()}`,
+        setSubmitError(
+          `Choose at least one Logical Database for account ${account.username.trim()}.`,
         );
         return;
       }
@@ -361,7 +364,7 @@ export function DatabaseFormDialog({
       } else if (errRes?.error) {
         message = errRes.error;
       }
-      toast.error(message);
+      setSubmitError(message);
     } finally {
       setLoading(false);
     }
@@ -374,8 +377,8 @@ export function DatabaseFormDialog({
         nextOpen ? onOpenChange(true) : requestClose()
       }
     >
-      <DialogContent className="max-h-[88vh] overflow-y-auto bg-card border-border sm:max-w-4xl rounded-xl shadow-2xl p-0">
-        <DialogHeader className="border-b border-border px-6 py-5 bg-muted">
+      <DialogContent className="flex max-h-[88vh] flex-col overflow-hidden bg-card border-border sm:max-w-4xl rounded-xl shadow-2xl p-0">
+        <DialogHeader className="shrink-0 border-b border-border px-6 py-5 bg-muted">
           <DialogTitle className="text-lg font-semibold flex items-center gap-3 font-display">
             <Database className="h-5 w-5 text-primary" />
             {databaseToEdit
@@ -389,7 +392,17 @@ export function DatabaseFormDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-5 px-6 py-5 pt-0">
+        <form onSubmit={handleSubmit} className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5 pt-0">
+          {submitError ? (
+            <p
+              id="database-form-error"
+              role="alert"
+              aria-live="assertive"
+              className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+            >
+              {submitError}
+            </p>
+          ) : null}
           <div className="space-y-4">
             <div className="space-y-1">
               <h3 className="text-sm font-semibold text-foreground">
@@ -401,23 +414,6 @@ export function DatabaseFormDialog({
             </div>
 
             <div className="grid gap-3 md:grid-cols-12">
-              <div className="space-y-1.5 md:col-span-12">
-                <Label htmlFor="db-note" optional>
-                  Purpose / Description
-                </Label>
-                <Input
-                  id="db-note"
-                  className={COMPACT_INPUT_CLASS}
-                  value={formData.note}
-                  onChange={(event) =>
-                    setFormData((current) => ({
-                      ...current,
-                      note: event.target.value,
-                    }))
-                  }
-                  placeholder="e.g. Asset Registry, Reporting System, Core API"
-                />
-              </div>
               <div className="space-y-1.5 md:col-span-5">
                 <Label htmlFor="db-name" required>
                   Database Name
@@ -513,6 +509,23 @@ export function DatabaseFormDialog({
                     ))}
                   </SelectContent>
                 </Select>
+              </div>
+              <div className="space-y-1.5 md:col-span-12">
+                <Label htmlFor="db-note" optional>
+                  Purpose / Description
+                </Label>
+                <Input
+                  id="db-note"
+                  className={COMPACT_INPUT_CLASS}
+                  value={formData.note}
+                  onChange={(event) =>
+                    setFormData((current) => ({
+                      ...current,
+                      note: event.target.value,
+                    }))
+                  }
+                  placeholder="e.g. Asset Registry, Reporting System, Core API"
+                />
               </div>
 
               <div className="space-y-1 md:col-span-12 pt-1">
@@ -1205,7 +1218,7 @@ export function DatabaseFormDialog({
             </div>
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="sticky bottom-0 -mx-6 flex justify-end gap-2 border-t border-border/70 bg-card/95 px-6 py-3 pt-2 backdrop-blur">
             <Button
               type="button"
               variant="outline"

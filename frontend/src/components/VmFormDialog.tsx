@@ -1,6 +1,13 @@
 "use client";
 
-import { FormEvent, useEffect, useState, useCallback } from "react";
+import {
+  FormEvent,
+  useEffect,
+  useState,
+  useCallback,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { Monitor, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
@@ -37,6 +44,7 @@ import api from "@/services/api";
 import type { Application } from "@/lib/application";
 
 interface VmAccountFormValue {
+  id?: string;
   username: string;
   password: string;
   accessMethod: string;
@@ -165,6 +173,7 @@ function buildAccounts(vmToEdit?: VmInventoryDetail | null) {
 
   return vmToEdit.guestAccounts.length > 0
     ? vmToEdit.guestAccounts.map((account) => ({
+        id: account.id,
         username: account.username,
         password: account.password ?? "",
         accessMethod: account.accessMethod,
@@ -184,6 +193,10 @@ export function VmFormDialog({
   onSuccess,
 }: VmFormDialogProps) {
   const [loading, setLoading] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const formKey = vmToEdit?.id ?? discoveryVm?.id ?? "new";
+  const [initializedFormKey, setInitializedFormKey] = useState<string | null>(null);
+  const formReady = open && initializedFormKey === formKey;
   const [formData, setFormData] = useState(() =>
     buildFormData(vmToEdit, discoveryVm),
   );
@@ -210,7 +223,7 @@ export function VmFormDialog({
     accounts,
     primaryComponentId,
     sharedComponentIds,
-  });
+  }, formReady);
   const requestClose = () => {
     if (loading || !confirmDiscard()) return;
     onOpenChange(false);
@@ -219,10 +232,12 @@ export function VmFormDialog({
   useEffect(() => {
     if (!open) return;
     api
-      .get<Application[]>("/applications")
+      .get<{ data: Application[] }>("/applications", {
+        params: { limit: 100 },
+      })
       .then(({ data }) => {
         setAvailableComponents(
-          data.flatMap((app) =>
+          data.data.flatMap((app) =>
             app.environments.flatMap((env) =>
               env.components.map((component) => ({
                 id: component.id,
@@ -242,6 +257,7 @@ export function VmFormDialog({
         ? buildAccounts(vmToEdit)
         : discoveryVm?.guestAccounts?.length
           ? discoveryVm.guestAccounts.map((account) => ({
+              id: account.id,
               username: account.username,
               password: account.password ?? "",
               accessMethod: account.accessMethod,
@@ -263,13 +279,28 @@ export function VmFormDialog({
   }, [vmToEdit, discoveryVm]);
 
   useEffect(() => {
+    if (!open) {
+      setInitializedFormKey(null);
+      return;
+    }
+    setSubmitError(null);
     resetForm();
-  }, [resetForm, open]);
+    setInitializedFormKey(formKey);
+  }, [formKey, open, resetForm]);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    setSubmitError(null);
 
     const validAccounts = accounts.filter((account) => account.username.trim());
+    if (
+      validAccounts.some(
+        (account) => !account.id && !account.password.trim(),
+      )
+    ) {
+      setSubmitError("Enter a password for each new account before saving.");
+      return;
+    }
     setLoading(true);
     try {
       const payload = {
@@ -324,8 +355,14 @@ export function VmFormDialog({
       toast.success(vmToEdit ? "VM updated" : "VM draft saved");
       onOpenChange(false);
       await onSuccess?.();
-    } catch {
-      toast.error("Failed to save VM");
+    } catch (error: unknown) {
+      const responseMessage = (
+        error as { response?: { data?: { message?: string | string[] } } }
+      ).response?.data?.message;
+      const message = Array.isArray(responseMessage)
+        ? responseMessage.join(", ")
+        : responseMessage || "Failed to save VM. Check the form and try again.";
+      setSubmitError(message);
     } finally {
       setLoading(false);
     }
@@ -338,8 +375,8 @@ export function VmFormDialog({
         nextOpen ? onOpenChange(true) : requestClose()
       }
     >
-      <DialogContent className="max-h-[88vh] overflow-y-auto border-border bg-card sm:max-w-5xl">
-        <DialogHeader className="px-6 pt-6">
+      <DialogContent className="flex max-h-[88vh] flex-col overflow-hidden border-border bg-card p-0 sm:max-w-5xl">
+        <DialogHeader className="shrink-0 px-5 pt-5 sm:px-6 sm:pt-6">
           <DialogTitle className="text-lg font-semibold flex items-center gap-2">
             <Monitor className="h-5 w-5 text-primary" />
             {vmToEdit
@@ -357,7 +394,17 @@ export function VmFormDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-5">
+        <form onSubmit={handleSubmit} className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 pb-5 sm:px-6 sm:pb-6">
+          {submitError ? (
+            <p
+              id="vm-form-error"
+              role="alert"
+              aria-live="assertive"
+              className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+            >
+              {submitError}
+            </p>
+          ) : null}
           <section className="surface-panel p-4">
             <div className="mb-4 flex items-center justify-between gap-3">
               <div>
@@ -757,11 +804,17 @@ export function VmFormDialog({
                       />
                     </div>
                     <div className="space-y-1.5">
-                      <Label htmlFor={`vm-account-${index}-password`} required>Password</Label>
+                      <Label
+                        htmlFor={`vm-account-${index}-password`}
+                        required={!account.id && Boolean(account.username.trim())}
+                      >
+                        Password
+                      </Label>
                       <Input
                         id={`vm-account-${index}-password`}
                         type="password"
                         value={account.password}
+                        placeholder={account.id ? "Leave blank to keep saved password" : ""}
                         onChange={(event) =>
                           setAccounts((current) =>
                             current.map((item, itemIndex) =>
@@ -772,6 +825,11 @@ export function VmFormDialog({
                           )
                         }
                       />
+                      {account.id && (
+                        <p className="text-xs text-muted-foreground">
+                          Leave blank to keep the saved password.
+                        </p>
+                      )}
                     </div>
                     <div className="space-y-1.5">
                       <Label htmlFor={`vm-account-${index}-method`} optional>Method</Label>
@@ -836,7 +894,7 @@ export function VmFormDialog({
             </div>
           </section>
 
-          <div className="flex justify-end gap-2 border-t border-border/70 pt-4">
+          <div className="sticky bottom-0 -mx-5 flex justify-end gap-2 border-t border-border/70 bg-card/95 px-5 py-3 backdrop-blur sm:-mx-6 sm:px-6">
             <Button
               type="button"
               variant="outline"

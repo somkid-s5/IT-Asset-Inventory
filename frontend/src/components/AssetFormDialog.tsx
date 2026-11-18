@@ -221,6 +221,10 @@ export function AssetFormDialog({
   onSuccess,
 }: AssetFormDialogProps) {
   const [loading, setLoading] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const initializationKey = assetToEdit?.id ?? "new";
+  const [initializedKey, setInitializedKey] = useState<string | null>(null);
+  const formReady = open && initializedKey === initializationKey;
   const [formData, setFormData] = useState(DEFAULT_FORM_STATE);
   const [accessPoints, setAccessPoints] = useState<AccessPointFormValue[]>([
     createEmptyAccessPoint(),
@@ -256,15 +260,19 @@ export function AssetFormDialog({
     null,
   );
   const [parentLookupRevision, setParentLookupRevision] = useState(0);
-  const { confirmDiscard } = useUnsavedChanges(open, {
-    formData,
-    accessPoints,
-    hardwareSpecs,
-    metadataExtras,
-    assetMode,
-    primaryComponentId,
-    sharedComponentIds,
-  });
+  const { confirmDiscard } = useUnsavedChanges(
+    open,
+    {
+      formData,
+      accessPoints,
+      hardwareSpecs,
+      metadataExtras,
+      assetMode,
+      primaryComponentId,
+      sharedComponentIds,
+    },
+    formReady,
+  );
   const requestClose = () => {
     if (loading || !confirmDiscard()) return;
     onOpenChange(false);
@@ -272,8 +280,10 @@ export function AssetFormDialog({
 
   useEffect(() => {
     if (!open) {
+      setInitializedKey(null);
       return;
     }
+    setSubmitError(null);
 
     if (!assetToEdit) {
       setFormData(DEFAULT_FORM_STATE);
@@ -287,6 +297,7 @@ export function AssetFormDialog({
       setTouchedFields({});
       setPrimaryComponentId("");
       setSharedComponentIds([]);
+      setInitializedKey(initializationKey);
       return;
     }
 
@@ -462,7 +473,8 @@ export function AssetFormDialog({
         )
         .map((link) => link.componentId) ?? [],
     );
-  }, [assetToEdit, open]);
+    setInitializedKey(initializationKey);
+  }, [assetToEdit, initializationKey, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -510,19 +522,19 @@ export function AssetFormDialog({
   useEffect(() => {
     if (!open) return;
     api
-      .get<
-        Array<{
+      .get<{
+        data: Array<{
           id: string;
           name: string;
           environments: Array<{
             name: string;
             components: Array<{ id: string; name: string }>;
           }>;
-        }>
-      >("/applications")
+        }>;
+      }>("/applications", { params: { limit: 100 } })
       .then(({ data }) =>
         setAvailableComponents(
-          data.flatMap((app) =>
+          data.data.flatMap((app) =>
             app.environments.flatMap((env) =>
               env.components.map((component) => ({
                 id: component.id,
@@ -685,6 +697,7 @@ export function AssetFormDialog({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    setSubmitError(null);
 
     // Validate all fields
     setTouchedFields({
@@ -697,7 +710,7 @@ export function AssetFormDialog({
     });
 
     if (!validateForm()) {
-      toast.error("Please fix the form errors before submitting");
+      setSubmitError("Please fix the highlighted fields before saving.");
       return;
     }
 
@@ -832,7 +845,6 @@ export function AssetFormDialog({
       onSuccess();
       onOpenChange(false);
     } catch (error: any) {
-      // Silent error handler
       const errRes = error?.response?.data;
       let message = "Failed to save asset";
       if (errRes?.message) {
@@ -842,7 +854,7 @@ export function AssetFormDialog({
       } else if (errRes?.error) {
         message = errRes.error;
       }
-      toast.error(message);
+      setSubmitError(message);
     } finally {
       setLoading(false);
     }
@@ -917,9 +929,9 @@ export function AssetFormDialog({
     >
       <DialogContent
         key={assetToEdit?.id ?? "new-asset"}
-        className="max-h-[92vh] overflow-y-auto bg-card border-border p-0 sm:max-w-4xl rounded-xl shadow-2xl"
+        className="flex max-h-[92vh] flex-col overflow-hidden bg-card border-border p-0 sm:max-w-4xl rounded-xl shadow-2xl"
       >
-        <DialogHeader className="border-b border-border px-6 py-5 bg-muted">
+        <DialogHeader className="shrink-0 border-b border-border px-6 py-5 bg-muted">
           <DialogTitle className="flex items-center gap-3 text-lg font-display">
             <span className="icon-chip flex items-center justify-center h-8 w-8 p-0 text-muted-foreground">
               <HardDrive className="h-4 w-4" />
@@ -938,8 +950,18 @@ export function AssetFormDialog({
         <form
           onSubmit={handleSubmit}
           autoComplete="off"
-          className="space-y-5 px-5 py-5 pt-0"
+          className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5 pt-0"
         >
+          {submitError ? (
+            <p
+              id="asset-form-error"
+              role="alert"
+              aria-live="assertive"
+              className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+            >
+              {submitError}
+            </p>
+          ) : null}
           <section className="muted-panel p-4">
             <div className="flex items-center gap-2 border-b border-border/70 pb-3 mb-4">
               <p className="workspace-subtle">Asset Properties</p>
@@ -1847,7 +1869,7 @@ export function AssetFormDialog({
             </div>
           </section>
 
-          <div className="flex flex-col-reverse gap-2 border-t border-border/70 pt-4 sm:flex-row sm:items-center sm:justify-end">
+          <div className="sticky bottom-0 -mx-5 flex flex-col-reverse gap-2 border-t border-border/70 bg-card/95 px-5 py-3 backdrop-blur sm:flex-row sm:items-center sm:justify-end">
             <Button
               type="button"
               variant="outline"
