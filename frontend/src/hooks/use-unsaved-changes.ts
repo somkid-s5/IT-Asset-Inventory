@@ -1,24 +1,30 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 
-export function useUnsavedChanges(open: boolean, value: unknown) {
+type Baseline = {
+  open: boolean;
+  ready: boolean;
+  snapshot: string;
+};
+
+export function useUnsavedChanges(open: boolean, value: unknown, ready = open) {
   const snapshot = useMemo(() => JSON.stringify(value), [value]);
-  const initialSnapshot = useRef(snapshot);
-  const wasOpen = useRef(false);
+  const baselineRef = useRef<Baseline>({ open: false, ready: false, snapshot });
   const isDirtyRef = useRef(false);
 
-  useEffect(() => {
-    if (open && !wasOpen.current) {
-      initialSnapshot.current = snapshot;
+  useLayoutEffect(() => {
+    const previous = baselineRef.current;
+    if (!open || !ready) {
+      baselineRef.current = { open: false, ready: false, snapshot };
       isDirtyRef.current = false;
-    } else if (open) {
-      isDirtyRef.current = initialSnapshot.current !== snapshot;
     } else {
-      isDirtyRef.current = false;
+      if (!previous.open || !previous.ready) {
+        baselineRef.current = { open: true, ready: true, snapshot };
+      }
+      isDirtyRef.current = baselineRef.current.snapshot !== snapshot;
     }
-    wasOpen.current = open;
-  }, [open, snapshot]);
+  }, [open, ready, snapshot]);
 
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
@@ -31,9 +37,13 @@ export function useUnsavedChanges(open: boolean, value: unknown) {
   }, []);
 
   const reset = useCallback((nextValue: unknown) => {
-    initialSnapshot.current = JSON.stringify(nextValue);
+    baselineRef.current = {
+      open: open && ready,
+      ready: open && ready,
+      snapshot: JSON.stringify(nextValue),
+    };
     isDirtyRef.current = false;
-  }, []);
+  }, [open, ready]);
 
   return {
     confirmDiscard: () => !isDirtyRef.current || window.confirm('You have unsaved changes. Discard them?'),
