@@ -1,4 +1,4 @@
-import { useState, useEffect, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { AppSidebar } from "@/components/AppSidebar";
 import { AppBreadcrumbs } from "@/components/AppBreadcrumbs";
 import { BrandMark } from "@/components/BrandMark";
@@ -39,8 +39,12 @@ function AppLayoutFrame({ children }: AppLayoutProps) {
   const pathname = usePathname();
   const { theme, setTheme } = useTheme();
   const { user, logout } = useAuth();
-  const { header } = usePageHeader();
+  const { header } = usePageHeader({ registerOwner: false });
   const [isNavigating, setIsNavigating] = useState(false);
+  const mobileMenuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const mobileSidebarWasOpenRef = useRef(false);
+  const mobileNavigationPendingRef = useRef(false);
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
@@ -61,11 +65,63 @@ function AppLayoutFrame({ children }: AppLayoutProps) {
 
     // Auto-close sidebar on mobile when navigating
     if (window.innerWidth < 1024) {
+      if (mobileSidebarWasOpenRef.current) {
+        mobileNavigationPendingRef.current = true;
+      }
       setSidebarCollapsed(true);
     }
 
     return () => clearTimeout(timer);
   }, [pathname]);
+
+  useEffect(() => {
+    if (sidebarCollapsed || window.innerWidth >= 1024) return;
+    const keepMobileFocusInSidebar = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setSidebarCollapsed(true);
+        return;
+      }
+      if (event.key !== "Tab") return;
+
+      const sidebar = sidebarRef.current;
+      if (!sidebar) return;
+      const focusable = Array.from(
+        sidebar.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((element) => element.getAttribute("aria-hidden") !== "true");
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!first || !last) return;
+
+      if (event.shiftKey && (document.activeElement === first || !sidebar.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !sidebar.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", keepMobileFocusInSidebar);
+    return () => document.removeEventListener("keydown", keepMobileFocusInSidebar);
+  }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    const isMobile = window.innerWidth < 1024;
+    const isOpen = isMobile && !sidebarCollapsed;
+    if (isOpen && !mobileSidebarWasOpenRef.current) {
+      sidebarRef.current?.querySelector<HTMLElement>("a[href]")?.focus();
+    } else if (!isOpen && mobileSidebarWasOpenRef.current) {
+      if (mobileNavigationPendingRef.current) {
+        document.getElementById("main-content")?.focus();
+        mobileNavigationPendingRef.current = false;
+      } else {
+        mobileMenuButtonRef.current?.focus();
+      }
+    }
+    mobileSidebarWasOpenRef.current = isOpen;
+  }, [sidebarCollapsed]);
 
   const toggleSidebar = () => {
     setSidebarCollapsed((current) => {
@@ -77,6 +133,12 @@ function AppLayoutFrame({ children }: AppLayoutProps) {
 
   return (
     <div className="app-backdrop min-h-screen">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[80] focus:rounded-lg focus:bg-background focus:px-4 focus:py-3 focus:text-foreground focus:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+      >
+        Skip to main content
+      </a>
       {/* Navigation Progress Bar */}
       <AnimatePresence>
         {isNavigating && (
@@ -92,13 +154,16 @@ function AppLayoutFrame({ children }: AppLayoutProps) {
 
       <div className="flex min-h-screen w-full">
         <AppSidebar
+          containerRef={sidebarRef}
           collapsed={sidebarCollapsed}
           onToggleCollapsed={toggleSidebar}
         />
 
         {/* Mobile Backdrop */}
         {!sidebarCollapsed && (
-          <div
+          <button
+            type="button"
+            aria-label="Close navigation menu"
             className="fixed inset-0 z-30 bg-background/60 backdrop-blur-sm transition-opacity lg:hidden"
             onClick={toggleSidebar}
           />
@@ -109,9 +174,13 @@ function AppLayoutFrame({ children }: AppLayoutProps) {
             <div className="app-shell flex h-full items-center justify-between gap-4">
               <div className="flex min-w-0 items-center gap-4">
                 <button
+                  ref={mobileMenuButtonRef}
+                  type="button"
                   onClick={toggleSidebar}
                   className="flex h-8 w-8 items-center justify-center rounded-lg border border-border/80 bg-background hover:bg-muted lg:hidden"
-                  aria-label="Toggle Menu"
+                  aria-label={sidebarCollapsed ? "Open navigation menu" : "Close navigation menu"}
+                  aria-expanded={!sidebarCollapsed}
+                  aria-controls="app-sidebar"
                 >
                   {sidebarCollapsed ? (
                     <Menu className="h-4 w-4" />

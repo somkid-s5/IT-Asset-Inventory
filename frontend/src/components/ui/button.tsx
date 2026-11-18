@@ -13,7 +13,7 @@ const buttonVariants = cva(
       variant: {
         default: "border border-primary/20 bg-primary text-primary-foreground shadow-[0_18px_40px_-24px_color-mix(in_oklab,hsl(var(--primary))_85%,transparent)] hover:brightness-110",
         destructive:
-          "border border-destructive/30 bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 dark:bg-destructive/60",
+          "border border-destructive/30 bg-destructive text-destructive-foreground hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 dark:bg-destructive",
         outline:
           "border border-border/80 bg-background/70 shadow-sm hover:border-primary/20 hover:bg-accent hover:text-accent-foreground dark:bg-input/30 dark:border-input dark:hover:bg-input/50",
         secondary:

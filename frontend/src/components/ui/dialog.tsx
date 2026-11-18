@@ -6,10 +6,52 @@ import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { cn } from "@/lib/utils"
 
+const DialogFocusContext = React.createContext<React.MutableRefObject<HTMLElement | null> | null>(null)
+
 function Dialog({
+  open,
+  onOpenChange,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+  const returnFocusRef = React.useRef<HTMLElement | null>(null)
+  const previousOpenRef = React.useRef(Boolean(open))
+  const focusCapturedByChangeRef = React.useRef(false)
+
+  const captureCurrentFocus = React.useCallback(() => {
+    if (typeof document === "undefined") return
+    const activeElement = document.activeElement
+    if (!(activeElement instanceof HTMLElement) || activeElement === document.body) return
+    if (activeElement.closest('[data-slot="dialog-content"]')) return
+    returnFocusRef.current = activeElement
+  }, [])
+
+  const handleOpenChange = React.useCallback((nextOpen: boolean) => {
+    if (nextOpen) {
+      captureCurrentFocus()
+      focusCapturedByChangeRef.current = true
+    }
+    onOpenChange?.(nextOpen)
+  }, [captureCurrentFocus, onOpenChange])
+
+  React.useLayoutEffect(() => {
+    const isOpen = Boolean(open)
+    if (isOpen && !previousOpenRef.current && !focusCapturedByChangeRef.current) {
+      captureCurrentFocus()
+    }
+    previousOpenRef.current = isOpen
+    focusCapturedByChangeRef.current = false
+  }, [captureCurrentFocus, open])
+
+  return (
+    <DialogFocusContext.Provider value={returnFocusRef}>
+      <DialogPrimitive.Root
+        data-slot="dialog"
+        {...props}
+        open={open}
+        onOpenChange={handleOpenChange}
+      />
+    </DialogFocusContext.Provider>
+  )
 }
 
 function DialogTrigger({
@@ -50,10 +92,13 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
+  onCloseAutoFocus: onCloseAutoFocusProp,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
 }) {
+  const returnFocusRef = React.useContext(DialogFocusContext)
+
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
@@ -63,6 +108,26 @@ function DialogContent({
           "bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-xl border border-border p-6 shadow-lg duration-200 outline-none sm:max-w-lg",
           className
         )}
+        onCloseAutoFocus={(event) => {
+          onCloseAutoFocusProp?.(event)
+          if (event.defaultPrevented) {
+            if (returnFocusRef) returnFocusRef.current = null
+            return
+          }
+
+          const target = returnFocusRef?.current
+          if (target?.isConnected) {
+            event.preventDefault()
+            target.focus({ preventScroll: true })
+          } else {
+            const main = document.getElementById("main-content")
+            if (main instanceof HTMLElement) {
+              event.preventDefault()
+              main.focus({ preventScroll: true })
+            }
+          }
+          if (returnFocusRef) returnFocusRef.current = null
+        }}
         {...props}
       >
         {children}

@@ -24,9 +24,9 @@ export function AccessDenied() {
           <div className="rounded-full bg-destructive/10 p-4 border border-destructive/20 animate-pulse">
             <ShieldAlert className="h-12 w-12 text-destructive" />
           </div>
-          <h1 className="text-2xl font-black tracking-tight text-foreground text-wrap-balance">
+          <h2 className="text-2xl font-black tracking-tight text-foreground text-wrap-balance">
             Access Denied
-          </h1>
+          </h2>
           <p className="text-sm text-muted-foreground leading-relaxed text-wrap-pretty max-w-xs">
             You do not have the required administrator privileges to view this page. If you believe this is an error, please contact your IT administrator.
           </p>

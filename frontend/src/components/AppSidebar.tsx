@@ -22,7 +22,7 @@ import {
   Download,
 } from "lucide-react";
 import { LucideIcon } from "lucide-react";
-import { useState } from "react";
+import { type RefObject, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 
 type NavItem = {
@@ -63,9 +63,10 @@ const systemNavItems: NavItem[] = [
 interface AppSidebarProps {
   collapsed: boolean;
   onToggleCollapsed: () => void;
+  containerRef?: RefObject<HTMLElement | null>;
 }
 
-export function AppSidebar({ collapsed, onToggleCollapsed }: AppSidebarProps) {
+export function AppSidebar({ collapsed, onToggleCollapsed, containerRef }: AppSidebarProps) {
   const { user } = useAuth();
   const pathname = usePathname();
   const currentPath = pathname || "/";
@@ -183,6 +184,8 @@ export function AppSidebar({ collapsed, onToggleCollapsed }: AppSidebarProps) {
 
   return (
     <aside
+      ref={containerRef}
+      id="app-sidebar"
       className={cn(
         "sidebar-gradient fixed inset-y-0 left-0 z-40 flex h-screen shrink-0 flex-col border-r border-sidebar-border transition-all duration-300 ease-in-out lg:sticky lg:top-0 lg:flex",
         collapsed

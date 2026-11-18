@@ -93,7 +93,7 @@
   --popover-foreground: 195 7% 11%;
 
   /* ─── Primary (LINE Green) ─── */
-  --primary: 145 94% 40%;
+  --primary: 145 90% 26%;
   --primary-foreground: 0 0% 100%;
 
   /* ─── Secondary ─── */
@@ -102,24 +102,24 @@
 
   /* ─── Muted ─── */
   --muted: 210 10% 95%;
-  --muted-foreground: 120 10% 26%;
+  --muted-foreground: 195 5% 34%;
 
   /* ─── Accent ─── */
   --accent: 145 20% 92%;
   --accent-foreground: 120 10% 26%;
 
   /* ─── Destructive ─── */
-  --destructive: 0 75% 42%;
+  --destructive: 0 80% 35%;
   --destructive-foreground: 0 0% 100%;
 
   /* ─── Semantic Status ─── */
-  --critical: 0 75% 42%;
-  --high: 25 85% 35%;
-  --medium: 35 85% 32%;
-  --low: 215 80% 38%;
-  --success: 145 94% 40%;
-  --info: 195 85% 32%;
-  --warning: 35 85% 32%;
+  --critical: 0 80% 35%;
+  --high: 25 90% 30%;
+  --medium: 35 90% 25%;
+  --low: 215 85% 32%;
+  --success: 145 90% 26%;
+  --info: 195 90% 25%;
+  --warning: 35 90% 25%;
 
   /* ─── Borders & Inputs ─── */
   --border: 220 13% 91%;
@@ -130,7 +130,7 @@
   /* ─── Sidebar (Light) ─── */
   --sidebar-background: 145 35% 8%;
   --sidebar-foreground: 0 0% 100%;
-  --sidebar-primary: 145 94% 40%;
+  --sidebar-primary: 145 90% 26%;
   --sidebar-primary-foreground: 0 0% 100%;
   --sidebar-accent: 145 25% 15%;
   --sidebar-accent-foreground: 145 94% 40%;
@@ -151,7 +151,7 @@
 
   /* ─── Primary (Vibrant LINE Green) ─── */
   --primary: 145 94% 40%;
-  --primary-foreground: 0 0% 100%;
+  --primary-foreground: 0 0% 0%;
 
   /* ─── Secondary ─── */
   --secondary: 0 0% 10%;
@@ -159,7 +159,7 @@
 
   /* ─── Muted ─── */
   --muted: 0 0% 10%;
-  --muted-foreground: 0 0% 55%;
+  --muted-foreground: 0 0% 60%;
 
   /* ─── Accent ─── */
   --accent: 140 100% 15%;
@@ -187,7 +187,7 @@
   --sidebar-background: 140 10% 4%;
   --sidebar-foreground: 0 0% 100%;
   --sidebar-primary: 145 94% 40%;
-  --sidebar-primary-foreground: 0 0% 100%;
+  --sidebar-primary-foreground: 0 0% 0%;
   --sidebar-accent: 140 50% 10%;
   --sidebar-accent-foreground: 145 94% 40%;
   --sidebar-border: 140 50% 15%;
@@ -214,6 +214,16 @@
   :focus-visible { @apply ring-2 ring-ring/70 ring-offset-2 ring-offset-background; }
   ::selection { @apply bg-primary/25 text-foreground; }
   h1, h2, h3 { text-wrap: balance; }
+}
+
+@media (pointer: coarse) {
+  button,
+  [data-slot="button"],
+  nav a[href],
+  [role="button"] {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 @layer components {

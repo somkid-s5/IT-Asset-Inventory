@@ -360,7 +360,7 @@ export function InventoryTableShell({
     >
       <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
-          <h1 id={titleId} className="text-lg font-semibold text-foreground">{title}</h1>
+          <h2 id={titleId} className="text-lg font-semibold text-foreground">{title}</h2>
           {description && <p className="mt-1 max-w-3xl text-sm text-muted-foreground">{description}</p>}
         </div>
         {(primaryAction || secondaryActions) && (
