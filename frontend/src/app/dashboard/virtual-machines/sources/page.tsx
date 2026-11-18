@@ -114,6 +114,11 @@ const getIntervalString = (
   return `${mins} min`;
 };
 
+function formatSourceTimestamp(value?: string | null) {
+  if (!value || value === "--") return "Not synced yet";
+  return Number.isNaN(Date.parse(value)) ? value : formatDateTime(value);
+}
+
 function isMockSource(source: VmVCenterSource) {
   const fingerprint =
     `${source.name} ${source.endpoint} ${source.version}`.toLowerCase();
@@ -186,7 +191,7 @@ export default function VmSourcesPage() {
     (source) => source.lastSyncAt && source.lastSyncAt !== "--",
   )?.lastSyncAt;
   const syncMeta = sources.length
-    ? `${sources.length} source${sources.length === 1 ? "" : "s"} configured · last sync ${latestSync ? formatDateTime(latestSync) : "not run"} (local time)`
+    ? `${sources.length} source${sources.length === 1 ? "" : "s"} configured · last sync ${formatSourceTimestamp(latestSync)}`
     : "No vCenter sources configured";
   const getConnectionTestKey = useCallback(
     (data: typeof DEFAULT_SOURCE_FORM) =>
@@ -473,7 +478,7 @@ export default function VmSourcesPage() {
         cell: ({ getValue }) => (
           <span className="whitespace-nowrap text-xs text-muted-foreground">
             {getValue() && getValue() !== "--"
-              ? formatDateTime(getValue() as string)
+              ? formatSourceTimestamp(getValue() as string)
               : <MissingValue compact />}
           </span>
         ),
@@ -730,7 +735,7 @@ export default function VmSourcesPage() {
                   <div className="col-span-2"><dt className="text-muted-foreground">Endpoint</dt><dd className="mt-0.5 break-all font-mono text-foreground">{source.endpoint}</dd></div>
                   <div><dt className="text-muted-foreground">VMs discovered</dt><dd className="mt-0.5 font-medium text-foreground">{source.vmCount}</dd></div>
                   <div><dt className="text-muted-foreground">Sync interval</dt><dd className="mt-0.5 font-medium text-foreground">Every {getIntervalString(source.syncInterval)}</dd></div>
-                  <div className="col-span-2"><dt className="text-muted-foreground">Last sync</dt><dd className="mt-0.5 text-foreground">{source.lastSyncAt ? formatDateTime(source.lastSyncAt) : "Not synced yet"}</dd></div>
+                  <div className="col-span-2"><dt className="text-muted-foreground">Last sync</dt><dd className="mt-0.5 text-foreground">{formatSourceTimestamp(source.lastSyncAt)}</dd></div>
                   {source.lastSyncError ? <div className="col-span-2 rounded-lg border border-destructive/25 bg-destructive/5 p-2 text-destructive" role="status">Latest sync issue: {source.lastSyncError}</div> : null}
                 </dl>
                 {actionCell ? <div className="flex justify-end border-t border-border/60 pt-2">{flexRender(actionCell.column.columnDef.cell, actionCell.getContext())}</div> : null}
