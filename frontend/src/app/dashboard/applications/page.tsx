@@ -245,7 +245,6 @@ export default function ApplicationsPage() {
       form.reset();
       toast.success("Application created");
     },
-    onError: () => toast.error("Could not create application"),
   });
 
   const archive = useMutation({
@@ -462,8 +461,15 @@ export default function ApplicationsPage() {
                 <DialogHeader className="shrink-0">
                   <DialogTitle>Create application</DialogTitle>
                   <DialogDescription>Start with the application profile. Add components, databases, and credentials from the detail page after creation.</DialogDescription>
+                  {create.isError && (
+                    <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive" role="alert">
+                      Could not create application. Your entries are still here;
+                      review them and try again.
+                    </p>
+                  )}
                 </DialogHeader>
-                <form className="min-h-0 flex-1 space-y-6 overflow-y-auto px-1 pb-4" onSubmit={form.handleSubmit((values) => create.mutate(values))}>
+                <form className="flex min-h-0 flex-1 flex-col" onSubmit={form.handleSubmit((values) => create.mutate(values))}>
+                  <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-1 pb-4">
                   <section className="space-y-3">
                     <div>
                       <h3 className="text-sm font-semibold">Application profile</h3>
@@ -521,14 +527,9 @@ export default function ApplicationsPage() {
                     </div>
                   </section>
 
-                  {create.isError && (
-                    <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive" role="alert">
-                      Could not create application. Your entries are still here;
-                      review them and try again.
-                    </p>
-                  )}
+                  </div>
 
-                  <Button className="sticky bottom-0 z-10 w-full border border-border/70 shadow-lg" type="submit" disabled={create.isPending}>
+                  <Button className="mt-3 w-full shrink-0 border border-border/70 shadow-lg" type="submit" disabled={create.isPending}>
                     {create.isPending ? "Creating application…" : "Create application"}
                   </Button>
                 </form>

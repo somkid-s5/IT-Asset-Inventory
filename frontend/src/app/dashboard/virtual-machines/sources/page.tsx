@@ -216,7 +216,7 @@ export default function VmSourcesPage() {
     (!editingSourceId && (!formData.username.trim() || !formData.password));
   const sourceSaveReason = sourceHasMissingRequiredFields
     ? "Enter the required source details before saving."
-    : sourceSaveError || "Test the current endpoint and credentials before saving.";
+    : "Test the current endpoint and credentials before saving.";
 
   useEffect(() => {
     setHeader({
@@ -274,7 +274,7 @@ export default function VmSourcesPage() {
       lastSuccessfulTestKey !== getConnectionTestKey(formData)
     ) {
       setSourceSaveError("Test the current endpoint and credentials before saving.");
-      return toast.error("Please test connection before saving");
+      return;
     }
     setSaving(true);
     try {
@@ -292,7 +292,6 @@ export default function VmSourcesPage() {
       void refetch();
     } catch {
       setSourceSaveError("Could not save this source. Your entries are still here; try again.");
-      toast.error("Failed to save source");
     } finally {
       setSaving(false);
     }
@@ -311,7 +310,7 @@ export default function VmSourcesPage() {
     if (!formData.endpoint.trim()) {
       setConnectionTestError("Enter an endpoint before testing the connection.");
       endpointInputRef.current?.focus();
-      return toast.error("Endpoint is required for testing");
+      return;
     }
     setConnectionTestError(null);
     setTestingConnection(true);
@@ -328,12 +327,10 @@ export default function VmSourcesPage() {
       } else {
         setLastSuccessfulTestKey(null);
         setConnectionTestError(result.message);
-        toast.error(result.message);
       }
     } catch {
       setLastSuccessfulTestKey(null);
       setConnectionTestError("Connection test failed. Check the endpoint and credentials, then try again.");
-      toast.error("Connection test failed");
     } finally {
       setTestingConnection(false);
     }
@@ -767,6 +764,7 @@ export default function VmSourcesPage() {
                   ref={sourceNameInputRef}
                   required
                   aria-invalid={!formData.name.trim() && !!sourceSaveError}
+                  aria-describedby={!formData.name.trim() && sourceSaveError ? "source-save-error" : undefined}
                   value={formData.name}
                   onChange={(e) =>
                     { setSourceSaveError(null); setFormData((c) => ({ ...c, name: e.target.value })); }
@@ -780,8 +778,8 @@ export default function VmSourcesPage() {
                   ref={endpointInputRef}
                   required
                   value={formData.endpoint}
-                  aria-invalid={!!connectionTestError}
-                  aria-describedby={connectionTestError ? "vcenter-endpoint-error" : "source-connection-state"}
+                  aria-invalid={!!connectionTestError || (!formData.endpoint.trim() && !!sourceSaveError)}
+                  aria-describedby={connectionTestError ? "vcenter-endpoint-error" : !formData.endpoint.trim() && sourceSaveError ? "source-save-error" : "source-connection-state"}
                   onChange={(e) =>
                     {
                       setConnectionTestError(null);
@@ -911,10 +909,10 @@ export default function VmSourcesPage() {
                 Test
               </Button>
               <div className="flex flex-col items-stretch gap-2 sm:items-end">
-                {sourceSaveError && !isConnectionVerified ? <p className="max-w-sm text-xs text-destructive" role="alert">{sourceSaveError}</p> : null}
+                {sourceSaveError ? <p id="source-save-error" className="max-w-sm text-xs text-destructive" role="alert">{sourceSaveError}</p> : null}
                 {!isConnectionVerified || sourceHasMissingRequiredFields ? (
                   <p id="source-save-reason" className="max-w-sm text-xs text-warning" role="status">
-                    {sourceHasMissingRequiredFields ? sourceSaveReason : connectionTestError || sourceSaveReason}
+                    {sourceSaveReason}
                   </p>
                 ) : null}
                 <div className="flex justify-end gap-2">
@@ -932,7 +930,7 @@ export default function VmSourcesPage() {
                 <Button
                   type="button"
                   onClick={handleSave}
-                  aria-describedby={isConnectionVerified && !sourceHasMissingRequiredFields ? "source-connection-state" : "source-connection-state source-save-reason"}
+                  aria-describedby={`${!isConnectionVerified || sourceHasMissingRequiredFields ? "source-connection-state source-save-reason" : "source-connection-state"}${sourceSaveError ? " source-save-error" : ""}`}
                   disabled={
                     saving || testingConnection || !isConnectionVerified || sourceHasMissingRequiredFields
                   }

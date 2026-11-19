@@ -94,7 +94,6 @@ export default function InventoryExportPage() {
     } catch (error) {
       const message = await getInventoryExportErrorMessage(error);
       setExportError(message);
-      toast.error(message);
     } finally {
       setIsExporting(false);
     }
