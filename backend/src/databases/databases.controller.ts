@@ -52,6 +52,8 @@ export class DatabasesController {
     @Query('includeArchived') includeArchived?: string,
     @Query('sortBy') sortBy?: string,
     @Query('sortDir') sortDir?: string,
+    @Query('hostAssetId') hostAssetId?: string,
+    @Query('hostVmId') hostVmId?: string,
   ) {
     return this.databasesService.findAll(
       page ? parseInt(page, 10) : 1,
@@ -62,6 +64,8 @@ export class DatabasesController {
         includeArchived: includeArchived === 'true',
         sortBy,
         sortDir,
+        hostAssetId,
+        hostVmId,
       },
     );
   }

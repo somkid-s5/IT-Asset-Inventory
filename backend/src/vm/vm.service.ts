@@ -56,6 +56,18 @@ const VM_INVENTORY_INCLUDE = {
       },
     },
   },
+  hostedDatabases: {
+    take: 25,
+    orderBy: { name: 'asc' as const },
+    select: {
+      id: true,
+      name: true,
+      engine: true,
+      environment: true,
+      status: true,
+    },
+  },
+  _count: { select: { hostedDatabases: true } },
   documentLinks: {
     include: {
       document: { select: { id: true, title: true, updatedAt: true } },
@@ -655,6 +667,8 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
         relationType: link.relationType,
         responsibleParty: link.responsibleParty,
       })),
+      hostedDatabases: inventory.hostedDatabases,
+      hostedDatabasesCount: inventory._count.hostedDatabases,
       documentLinks: inventory.documentLinks.map(({ document }) => document),
       sourceHistory: inventory.source
         ? [

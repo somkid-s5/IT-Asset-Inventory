@@ -649,12 +649,21 @@ export class DatabasesService {
       includeArchived?: boolean;
       sortBy?: string;
       sortDir?: string;
+      hostAssetId?: string;
+      hostVmId?: string;
     } = {},
   ) {
     const safePage = Math.max(page, 1);
     const take = Math.min(Math.max(limit, 1), 200);
     const skip = (safePage - 1) * take;
     const q = filters.q?.trim();
+    const hostAssetId = this.sanitizeText(filters.hostAssetId);
+    const hostVmId = this.sanitizeText(filters.hostVmId);
+    if (hostAssetId && hostVmId) {
+      throw new BadRequestException(
+        'Filter by a Host Asset or Host VM, not both.',
+      );
+    }
 
     const searchConditions: Prisma.DatabaseInventoryWhereInput[] = q
       ? [
@@ -689,6 +698,8 @@ export class DatabasesService {
       ...(filters.includeArchived
         ? {}
         : { status: { not: DatabaseStatus.ARCHIVED } }),
+      ...(hostAssetId ? { hostAssetId } : {}),
+      ...(hostVmId ? { hostVmId } : {}),
       ...(searchConditions.length ? { OR: searchConditions } : {}),
     };
     const where: Prisma.DatabaseInventoryWhereInput = {
