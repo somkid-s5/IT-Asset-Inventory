@@ -863,7 +863,7 @@ function AttachmentsSection({
               )}
             >
               {activePhotos.length === 0 ? (
-                <div className="flex flex-col items-center gap-2 text-center text-muted-foreground opacity-60">
+                <div className="flex flex-col items-center gap-2 text-center text-muted-foreground">
                   <div className="rounded-full bg-muted p-3">
                     <ImageIcon className="h-6 w-6" />
                   </div>
@@ -971,7 +971,7 @@ function AttachmentsSection({
 
         <div className="glass-card p-2">
           {documents.length === 0 ? (
-            <div className="py-8 text-center text-xs text-muted-foreground opacity-60 font-medium italic">
+            <div className="py-8 text-center text-xs text-muted-foreground font-medium italic">
               No additional documents linked
             </div>
           ) : (
@@ -2473,7 +2473,7 @@ export default function AssetDetailsPage() {
                           </div>
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
-                              <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground opacity-60">
+                              <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
                                 {row.nodeLabel}
                               </span>
                               <Badge
