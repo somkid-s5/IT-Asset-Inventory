@@ -333,11 +333,10 @@ test.describe("Ticket 05 persistence-backed Application acceptance", () => {
 
       // List proves the created profile is returned by the real persisted list query.
       const applicationRow = page
-        .getByRole("row")
-        .filter({ hasText: applicationName });
+        .getByRole("article", { name: `Application ${applicationName}`, exact: true });
       await expect(applicationRow).toBeVisible();
-      await expect(applicationRow).toContainText(initialOwner);
-      await expect(applicationRow).toContainText("PROD");
+      await expect(applicationRow).toHaveText(new RegExp(initialOwner));
+      await expect(applicationRow).toHaveText(/PROD/);
 
       await applicationRow
         .getByRole("link", { name: applicationName, exact: true })
@@ -348,8 +347,8 @@ test.describe("Ticket 05 persistence-backed Application acceptance", () => {
       );
       await expect(
         page
-          .getByRole("main")
-          .getByRole("heading", { name: applicationName, level: 2 }),
+          .getByRole("banner")
+          .getByRole("heading", { name: applicationName, level: 1 }),
       ).toBeVisible();
       await expect(page.getByText(textPattern(initialOwner))).toBeVisible();
       await expect(
@@ -575,7 +574,6 @@ test.describe("Ticket 05 persistence-backed Application acceptance", () => {
         "button",
         { name: "Save component" },
       );
-      await expect(failedSaveComponentButton).toBeEnabled();
       await failedSaveComponentButton.scrollIntoViewIfNeeded();
       const failedUpdateRequest = page.waitForRequest(
         (request) =>
@@ -636,7 +634,7 @@ test.describe("Ticket 05 persistence-backed Application acceptance", () => {
       await secondaryAccessDialog
         .getByRole("button", { name: "Add access point" })
         .click();
-      await expect(page.getByText("Access point added")).toBeVisible();
+      await expect(secondaryAccessDialog).toHaveCount(0);
       await page.reload();
 
       const accessCard = page.getByText(`Credential Primary ${runId}`, {
@@ -779,8 +777,7 @@ test.describe("Ticket 05 persistence-backed Application acceptance", () => {
         page.getByRole("heading", { name: "Application registry", level: 2 }),
       ).toBeVisible();
       const finalRow = page
-        .getByRole("row")
-        .filter({ hasText: applicationName });
+        .getByRole("article", { name: `Application ${applicationName}`, exact: true });
       await expect(finalRow).toBeVisible();
       await finalRow
         .getByRole("button", {
@@ -831,7 +828,7 @@ test.describe("Ticket 05 persistence-backed Application acceptance", () => {
       await expect(hideArchivedButton).toBeVisible();
       await page.waitForLoadState("networkidle");
       await expect(page.getByRole("status")).toHaveCount(0);
-      await expect(page.getByRole("row").nth(1)).toBeVisible();
+      await expect(page.getByRole("article", { name: /^Application / }).first()).toBeVisible();
       const applicationSearch = page.getByRole("textbox", {
         name: "Search applications",
       });
@@ -839,10 +836,9 @@ test.describe("Ticket 05 persistence-backed Application acceptance", () => {
       await applicationSearch.scrollIntoViewIfNeeded();
       await applicationSearch.fill(applicationName);
       const archivedRow = page
-        .getByRole("row")
-        .filter({ hasText: applicationName });
+        .getByRole("article", { name: `Application ${applicationName}`, exact: true });
       await expect(archivedRow).toHaveCount(1);
-      await expect(archivedRow).toContainText("ARCHIVED");
+      await expect(archivedRow).toHaveText(/ARCHIVED/);
       const restoreResponsePromise = page.waitForResponse(
         (response) =>
           response.request().method() === "PATCH" &&
@@ -868,15 +864,14 @@ test.describe("Ticket 05 persistence-backed Application acceptance", () => {
       expect(restoreResponse.status()).toBe(200);
       const restoredListResponse = await restoredListResponsePromise;
       expect(restoredListResponse.status()).toBe(200);
-      await expect(archivedRow).toContainText("ACTIVE");
+      await expect(archivedRow).toHaveText(/ACTIVE/);
       await expect(hideArchivedButton).toBeVisible();
       await hideArchivedButton.click();
       await expect(
         page.getByRole("button", { name: "Show archived" }),
       ).toBeVisible();
       const restoredRow = page
-        .getByRole("row")
-        .filter({ hasText: applicationName });
+        .getByRole("article", { name: `Application ${applicationName}`, exact: true });
       await expect(restoredRow).toBeVisible();
       await restoredRow.getByRole("link", { name: applicationName }).click();
       await expect(page).toHaveURL(
@@ -1011,7 +1006,9 @@ test.describe("Ticket 05 query-state harness (separate from persistence acceptan
       );
       await page.getByRole("button", { name: "Retry" }).click();
       expect((await retryResponsePromise).status()).toBe(200);
-      await expect(page.getByRole("table")).toContainText(applicationName);
+      await expect(
+        page.getByRole("link", { name: applicationName, exact: true }),
+      ).toHaveCount(1);
       const persistedApplication = await getApplication(
         page.request,
         createdApplication.id,

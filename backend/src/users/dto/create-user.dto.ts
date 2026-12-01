@@ -1,4 +1,4 @@
-import { Role } from '@prisma/client';
+import { Role } from '../../generated/prisma/client';
 import { IsEnum, IsString, Matches, MinLength } from 'class-validator';
 import {
   PASSWORD_POLICY_MESSAGE,

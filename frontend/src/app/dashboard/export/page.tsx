@@ -18,7 +18,7 @@ import { PageLoading } from "@/components/PageLoading";
 
 export default function InventoryExportPage() {
   const { user, loading: authLoading } = useAuth();
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: "/dashboard/export" });
   const [isExporting, setIsExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);

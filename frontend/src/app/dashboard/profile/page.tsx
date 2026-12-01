@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { motion } from 'framer-motion';
 import { fadeInUp } from '@/lib/animations';
+import { PageBackLink } from '@/components/PageBackLink';
 
 function createClientAvatarSeed() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -38,7 +39,7 @@ function getErrorMessage(error: unknown, fallback: string) {
 }
 
 export default function ProfilePage() {
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: "/dashboard/profile" });
   const { user, updateUser } = useAuth();
   const [displayName, setDisplayName] = useState(user?.displayName ?? '');
   const [avatarSeed, setAvatarSeed] = useState(user?.avatarSeed ?? '');
@@ -201,6 +202,7 @@ export default function ProfilePage() {
       animate="visible"
       className="workspace-page"
     >
+      <PageBackLink href="/dashboard" label="Back to Dashboard" />
       <div className="rounded-xl border border-border/80 bg-muted/30 px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[11px] text-muted-foreground">
           <span className="inline-flex items-center gap-2">

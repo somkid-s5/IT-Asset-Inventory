@@ -10,7 +10,7 @@ import {
   Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { ApplicationEnvironmentName } from '@prisma/client';
+import { ApplicationEnvironmentName } from '../../generated/prisma/client';
 
 export class EnvironmentDto {
   @IsEnum(ApplicationEnvironmentName) name: ApplicationEnvironmentName;

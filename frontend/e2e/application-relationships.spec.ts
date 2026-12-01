@@ -105,16 +105,19 @@ test.describe("mobile operational summaries", () => {
     if (!applicationsResponse.ok()) {
       throw new Error("Could not load Application relationship summary data");
     }
-    const applications = (await applicationsResponse.json()) as Array<{
-      name: string;
-      environments: Array<{
-        components: Array<{
-          assets?: Array<{ id: string }>;
-          virtualMachines?: Array<{ id: string }>;
-          logicalDatabases?: Array<{ id: string }>;
+    const applicationsResponseBody = (await applicationsResponse.json()) as {
+      data: Array<{
+        name: string;
+        environments: Array<{
+          components: Array<{
+            assets?: Array<{ id: string }>;
+            virtualMachines?: Array<{ id: string }>;
+            logicalDatabases?: Array<{ id: string }>;
+          }>;
         }>;
       }>;
-    }>;
+    };
+    const applications = applicationsResponseBody.data;
     const treasuryRegistry = applications.find(
       (application) => application.name === "Treasury Registry",
     );
@@ -231,6 +234,7 @@ test.describe("mobile Application access summary", () => {
     const application = (await response.json()) as { id: string };
 
     try {
+      await page.setViewportSize({ width: 1600, height: 900 });
       await page.goto("/dashboard/applications");
       const desktopRow = page.getByRole("row").filter({ hasText: appName });
       await expect(desktopRow).toBeVisible({ timeout: 30_000 });
@@ -419,6 +423,7 @@ test.describe("archived component asset", () => {
     if (!assetResponse.ok()) throw new Error(`Asset creation failed: ${assetResponse.status()}`);
     const asset = await assetResponse.json() as { id: string };
     let applicationId: string | undefined;
+    let assetArchived = false;
     try {
       const appResponse = await page.request.post("/api/applications", {
         data: {
@@ -431,6 +436,7 @@ test.describe("archived component asset", () => {
       applicationId = app.id;
       const archive = await page.request.patch(`/api/assets/${asset.id}/archive`);
       if (!archive.ok()) throw new Error(`Asset archive failed: ${archive.status()}`);
+      assetArchived = true;
       await page.goto(`/dashboard/applications/${app.id}`);
       await expect(page.getByRole("link", { name: new RegExp(`${assetName}.*Archived`) })).toBeVisible();
       const viewer = await browser.newContext({ storageState: "playwright/.auth/viewer.json" });
@@ -446,8 +452,10 @@ test.describe("archived component asset", () => {
         const archiveApp = await page.request.patch(`/api/applications/${applicationId}/archive`);
         if (!archiveApp.ok()) throw new Error(`Application cleanup failed: ${archiveApp.status()}`);
       }
-      const archiveAsset = await page.request.patch(`/api/assets/${asset.id}/archive`);
-      if (!archiveAsset.ok()) throw new Error(`Asset cleanup failed: ${archiveAsset.status()}`);
+      if (!assetArchived) {
+        const archiveAsset = await page.request.patch(`/api/assets/${asset.id}/archive`);
+        if (!archiveAsset.ok()) throw new Error(`Asset cleanup failed: ${archiveAsset.status()}`);
+      }
     }
   });
 });

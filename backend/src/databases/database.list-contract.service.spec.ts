@@ -1,4 +1,4 @@
-import { DatabaseStatus } from '@prisma/client';
+import { DatabaseStatus } from '../generated/prisma/client';
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { DatabasesService } from './databases.service';
@@ -137,6 +137,37 @@ describe('DatabasesService list and topology option contract', () => {
       id: 'db-missing-host',
       issues: ['host identity'],
     });
+  });
+
+  it('filters the paginated Database list by exact host relationship IDs', async () => {
+    const databaseFindMany = jest.fn().mockResolvedValue([]);
+    const databaseCount = jest.fn().mockResolvedValue(0);
+    const prisma = {
+      databaseInventory: { findMany: databaseFindMany, count: databaseCount },
+    } as unknown as PrismaService;
+    const service = new DatabasesService(prisma, {} as CredentialsService);
+
+    await service.findAll(1, 20, { hostAssetId: 'asset-1' });
+
+    const findManyMock = databaseFindMany as jest.MockedFunction<
+      PrismaService['databaseInventory']['findMany']
+    >;
+    const firstCall = findManyMock.mock.calls[0]?.[0];
+    expect(firstCall?.where).toMatchObject({ hostAssetId: 'asset-1' });
+  });
+
+  it('rejects an ambiguous filter that selects both host types', async () => {
+    const prisma = {
+      databaseInventory: {
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
+      },
+    } as unknown as PrismaService;
+    const service = new DatabasesService(prisma, {} as CredentialsService);
+
+    await expect(
+      service.findAll(1, 20, { hostAssetId: 'asset-1', hostVmId: 'vm-1' }),
+    ).rejects.toThrow('Filter by a Host Asset or Host VM, not both.');
   });
 
   it('preserves an unknown Database status and exposes neutral client-IP metadata', async () => {

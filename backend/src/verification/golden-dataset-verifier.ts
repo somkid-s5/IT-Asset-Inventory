@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient } from '../generated/prisma/client';
 
 export const GOLDEN_DATASET = {
   applicationName: 'Treasury Registry',

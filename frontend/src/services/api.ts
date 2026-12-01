@@ -43,7 +43,14 @@ api.interceptors.response.use(
                 } else if (error.response?.status === 401) {
                     localStorage.removeItem('user');
                     if (window.location.pathname !== '/login') {
-                        window.location.href = '/login';
+                        const pathname = window.location.pathname;
+                        const isDashboardRoute = pathname === '/dashboard' || pathname.startsWith('/dashboard/');
+                        const returnTo = isDashboardRoute
+                            ? `${pathname}${window.location.search}${window.location.hash}`
+                            : undefined;
+                        window.location.href = returnTo
+                            ? `/login?returnTo=${encodeURIComponent(returnTo)}`
+                            : '/login';
                     }
                 }
             }

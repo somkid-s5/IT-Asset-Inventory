@@ -9,7 +9,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { Role, VmLifecycleState } from '@prisma/client';
+import { Role, VmLifecycleState } from '../generated/prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/roles.decorator';
@@ -26,6 +26,11 @@ export class VmController {
   @Get('sources')
   findSources() {
     return this.vmService.findSources();
+  }
+
+  @Get('sources/:id')
+  findSource(@Param('id') id: string) {
+    return this.vmService.findSource(id);
   }
 
   @Roles(Role.ADMIN, Role.EDITOR)
@@ -66,8 +71,8 @@ export class VmController {
 
   @Roles(Role.ADMIN, Role.EDITOR)
   @Post('sources/sync-all')
-  syncAllSources() {
-    return this.vmService.syncAllSources();
+  syncAllSources(@Request() req: { user: { id: string } }) {
+    return this.vmService.syncAllSources(req.user.id);
   }
 
   @Roles(Role.ADMIN, Role.EDITOR)

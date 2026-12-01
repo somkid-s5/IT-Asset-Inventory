@@ -53,11 +53,12 @@ import {
   getDatabaseStatusLabel,
 } from "@/lib/inventory-presentation";
 import { useInventoryQueryState } from "@/lib/inventory-query-state";
+import { MissingDetailsBadge, VmSyncOutcomeBadge } from "../sync-outcome-badge";
 
 export default function VmDetailPage() {
   const params = useParams();
   const router = useRouter();
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: `/dashboard/virtual-machines/${params.id}` });
   const { user } = useAuth();
   const canEdit = user?.role === "ADMIN" || user?.role === "EDITOR";
   const canAdmin = user?.role === "ADMIN";
@@ -320,6 +321,8 @@ export default function VmDetailPage() {
                     >
                       {syncBadge.label}
                     </span>
+                    <VmSyncOutcomeBadge outcome={vm.lastSyncOutcome} />
+                    <MissingDetailsBadge sourceMissingFields={vm.sourceMissingFields} />
                     <span
                       className={cn(
                         "inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider border-border bg-muted/50 text-foreground shrink-0",
@@ -455,7 +458,16 @@ export default function VmDetailPage() {
                       <div className="space-y-3">
                         <DetailRow label="Power State" value={vm.powerState} />
                         <DetailRow label="Sync State" value={syncBadge.label} />
+                        <DetailRow label="Last Pull Outcome" value={<VmSyncOutcomeBadge outcome={vm.lastSyncOutcome} />} />
                         <DetailRow label="Last Sync" value={vm.lastSyncAt} />
+                        {vm.sourceMissingFields?.length ? (
+                          <div className="rounded-lg border border-warning/25 bg-warning/5 px-3 py-2" role="status" aria-label={`Incomplete source details: ${vm.sourceMissingFields.join(", ")}`}>
+                            <div className="text-xs font-semibold text-warning">Incomplete source details</div>
+                            <ul className="mt-1 list-inside list-disc text-xs text-muted-foreground">
+                              {vm.sourceMissingFields.map((field) => <li key={field}>{field}</li>)}
+                            </ul>
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                   </div>

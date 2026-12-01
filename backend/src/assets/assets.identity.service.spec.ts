@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AssetsService } from './assets.service';
+import { installPrismaTransactionTestSupport } from '../../test/prisma-transaction-test-support';
 
 type AssetWriteArgs = {
   data: {
@@ -42,6 +43,7 @@ describe('AssetsService optional identity uniqueness', () => {
       asset: { create: assetCreate },
       iPAllocation: { findMany: jest.fn() },
       iPAllocationCredential: { createMany: jest.fn() },
+      auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
     const assetFindFirst = jest.fn();
     const prisma = {
@@ -52,6 +54,7 @@ describe('AssetsService optional identity uniqueness', () => {
         Promise.resolve(callback(tx)),
       ),
     } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
     return {
       service: new AssetsService(prisma, credentialsService),
       assetFindFirst,
@@ -107,6 +110,7 @@ describe('AssetsService optional identity uniqueness', () => {
     const assetFindFirst = jest.fn().mockResolvedValue(null);
     const tx = {
       asset: {
+        findUnique: jest.fn().mockResolvedValue({ id: 'asset-1', status: 'ACTIVE' }),
         update: jest.fn((args: AssetWriteArgs) => {
           capturedUpdate = args;
           return Promise.resolve({
@@ -118,6 +122,7 @@ describe('AssetsService optional identity uniqueness', () => {
       },
       iPAllocationCredential: { createMany: jest.fn() },
       iPAllocation: { findMany: jest.fn() },
+      auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
     const prisma = {
       asset: { findFirst: assetFindFirst },
@@ -126,6 +131,7 @@ describe('AssetsService optional identity uniqueness', () => {
         Promise.resolve(callback(tx)),
       ),
     } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
     const service = new AssetsService(prisma, credentialsService);
     jest.spyOn(service, 'findOne').mockResolvedValue(detailShape as never);
 

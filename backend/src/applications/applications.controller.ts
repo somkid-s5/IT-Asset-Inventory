@@ -10,7 +10,7 @@ import {
   Request,
   UseGuards,
 } from '@nestjs/common';
-import { Role } from '@prisma/client';
+import { Role } from '../generated/prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/roles.decorator';
@@ -31,9 +31,17 @@ export class ApplicationsController {
   @Get() findAll(
     @Query('includeArchived') includeArchived?: string,
     @Query('q') q?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
     @Request() req?: { user: { role: Role } },
   ) {
-    return this.service.findAll(includeArchived === 'true', q, req?.user.role);
+    return this.service.findAll(
+      includeArchived === 'true',
+      q,
+      req?.user.role,
+      Number(page) || 1,
+      Number(limit) || 20,
+    );
   }
   @Get('data-quality/summary') getDataQualitySummary() {
     return this.service.getDataQualitySummary();

@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { DatabaseAccountScope } from '@prisma/client';
+import { DatabaseAccountScope } from '../generated/prisma/client';
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { DatabasesService } from './databases.service';
@@ -57,7 +57,7 @@ describe('DatabasesService account identity, secret, and scope contract', () => 
     } as unknown as PrismaService;
     const service = new DatabasesService(prisma, {
       encrypt,
-    } as CredentialsService);
+    } as unknown as CredentialsService);
     const internals = service as unknown as AccountContractInternals;
 
     const mutation = await internals.prepareAccountMutation(

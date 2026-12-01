@@ -18,8 +18,9 @@ test.describe('Admin Users Management', () => {
     const searchInput = page.getByPlaceholder('Search name or @username...');
     await searchInput.fill('@soc_analyst');
 
-    await expect(page.getByText('@soc_analyst', { exact: true })).toBeVisible();
-    await expect(page.getByText('@admin', { exact: true })).not.toBeVisible();
+    const directory = page.getByRole('table');
+    await expect(directory.getByText('@soc_analyst', { exact: true })).toBeVisible();
+    await expect(directory.getByText('@admin', { exact: true })).toHaveCount(0);
   });
 
   test('should validate add user form', async ({ page }) => {
@@ -33,8 +34,9 @@ test.describe('Admin Users Management', () => {
 
     await page.getByRole('button', { name: 'Create User' }).click();
 
-    // Expect custom password policy validation toast error in container
-    await expect(page.getByLabel('Notifications alt+T')).toContainText('Password must be at least 8 characters and include uppercase, lowercase, and a number');
+    const dialog = page.getByRole('dialog', { name: 'Add New User' });
+    await expect(dialog.getByRole('alert')).toHaveText('Password must be at least 8 characters and include uppercase, lowercase, and a number');
+    await expect(dialog.getByLabel('Password')).toHaveAttribute('aria-invalid', 'true');
 
     // Check that dialog remains open after failed validation
     await expect(page.getByRole('heading', { name: 'Add New User' })).toBeVisible();

@@ -117,7 +117,7 @@ Allow incomplete but truthful inventory through `Needs Context`, preserve team-a
 - Sensitive Inventory Export is one Administrator-only, re-authenticated, genuinely passphrase-encrypted XLSX. No unencrypted secret export is available, and plaintext workbook data is not persisted on the server.
 - Current test data can be reset. A clean migration chain and explicit, repeatable development seed replace legacy test-data compatibility work.
 - Production is one Docker Compose stack on one internal VM, accessed by internal IP through HTTPS with an internal or self-signed certificate. HTTP redirects to HTTPS and authentication cookies are Secure.
-- Application-managed Backup, Restore, NetBackup configuration, DNS, Kubernetes, and external managed services are outside the project.
+- Application-managed Backup/Restore, vendor-specific backup configuration, DNS, Kubernetes, and external managed services are outside the project.
 - Existing sound API behavior is preserved unless it conflicts with an accepted ADR. Legacy UI is removed as each route is migrated rather than wrapped indefinitely.
 - Dependency modernization is controlled by supported runtime compatibility, lockfiles, vulnerability evidence, and complete regression verification; automatic force-fix upgrades are not accepted.
 
@@ -128,7 +128,7 @@ Allow incomplete but truthful inventory through `Needs Context`, preserve team-a
 - One isolated Compose-backed acceptance environment is the release oracle. Each run starts from a known database state, records raw exit status, and leaves deterministic evidence.
 - Core journeys cover initial Administrator bootstrap; Login and forced password change; Application creation and topology; unknown VM promotion; vCenter refresh and deletion preservation; Asset Host and Management access; Database Instance and Logical Database relationships; credential reveal permissions and audit; Global Search; Data Quality; canonical Document linking and anonymous direct link; archive and restore; and Sensitive Inventory Export.
 - The Sensitive Inventory Export journey downloads the workbook, proves that opening without the passphrase fails, decrypts it with the supplied test passphrase, validates the expected sheets and relationships, and proves that deployment secrets are absent.
-- vCenter synchronization uses a controlled adapter boundary for deterministic integration tests plus a staging connection test against an approved real endpoint. Tests explicitly assert Discovered Fact refresh and Curated Context preservation.
+- vCenter synchronization uses a controlled adapter boundary for deterministic integration tests plus a connection test against the team's approved real endpoint before enabling it. Tests explicitly assert Discovered Fact refresh and Curated Context preservation.
 - Backend integration tests cover authorization and permission-safe response projection at the HTTP boundary, not only service mocks.
 - Focused unit tests remain appropriate for pure completeness evaluation, archive-state transitions, export row construction, filename or upload validation, and secret sanitization.
 - Shared UI templates receive representative browser coverage in Light and Dark at Desktop, Tablet, and Mobile sizes; feature pages rely on those templates rather than duplicating structural tests.
@@ -144,7 +144,7 @@ Allow incomplete but truthful inventory through `Needs Context`, preserve team-a
 - Environments other than PROD, UAT, and TEST in V1
 - Public internet exposure or publicly trusted DNS-based hosting
 - Kubernetes, high-availability clustering, or external managed services
-- Application-managed Backup and Restore, NetBackup configuration, or restore testing
+- Application-managed Backup/Restore, vendor-specific backup integration, or application-level restore testing
 - CSV Import, CSV Export, Bulk Update, or any workbook re-import flow
 - Knowledge Base content or attachments in the Sensitive Inventory Export
 - Self-registration or production default accounts

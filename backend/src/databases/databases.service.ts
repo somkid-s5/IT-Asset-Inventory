@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -11,13 +12,18 @@ import {
   DatabaseStatus,
   Prisma,
   VmLifecycleState,
-} from '@prisma/client';
+} from '../generated/prisma/client';
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { evaluateDatabaseCompleteness } from '../data-quality/completeness';
 import { CreateDatabaseDto } from './dto/create-database.dto';
 import { UpdateDatabaseDto } from './dto/update-database.dto';
 import { LogicalDatabaseDto } from './dto/logical-database.dto';
+import {
+  assertLifecycleWriteAllowed,
+  getRestoreStatus,
+} from '../common/lifecycle-policy';
+import { lockTopologyWrites } from '../common/topology-write-lock';
 
 type DatabaseWithAccounts = Prisma.DatabaseInventoryGetPayload<{
   include: {
@@ -119,6 +125,7 @@ export class DatabasesService {
   private async validateLogicalDatabaseScopes(
     databaseId: string | undefined,
     accounts: CreateDatabaseDto['accounts'],
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
   ) {
     const ids = new Set<string>();
     for (const account of accounts ?? []) {
@@ -154,7 +161,7 @@ export class DatabasesService {
         'Logical database scopes require a saved database inventory',
       );
     }
-    const matches = await this.prisma.logicalDatabase.count({
+    const matches = await db.logicalDatabase.count({
       where: { id: { in: [...ids] }, databaseInventoryId: databaseId },
     });
     if (matches !== ids.size) {
@@ -164,14 +171,17 @@ export class DatabasesService {
     }
   }
 
-  private async validateHostIdentity(input: {
-    host?: string | null;
-    hostAssetId?: string | null;
-    hostVmId?: string | null;
-    environment?: string | null;
-    existingHostAssetId?: string | null;
-    existingHostVmId?: string | null;
-  }) {
+  private async validateHostIdentity(
+    input: {
+      host?: string | null;
+      hostAssetId?: string | null;
+      hostVmId?: string | null;
+      environment?: string | null;
+      existingHostAssetId?: string | null;
+      existingHostVmId?: string | null;
+    },
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ) {
     const host = this.sanitizeText(input.host);
     const hostAssetId = this.sanitizeText(input.hostAssetId);
     const hostVmId = this.sanitizeText(input.hostVmId);
@@ -190,7 +200,10 @@ export class DatabasesService {
       );
     }
     if (hostAssetId) {
-      const asset = await this.prisma.asset.findUnique({
+      if ('$queryRaw' in db) {
+        await db.$queryRaw`SELECT id FROM "Asset" WHERE id = ${hostAssetId} FOR UPDATE`;
+      }
+      const asset = await db.asset.findUnique({
         where: { id: hostAssetId },
         select: { id: true, status: true },
       });
@@ -209,7 +222,10 @@ export class DatabasesService {
       }
     }
     if (hostVmId) {
-      const vm = await this.prisma.vmInventory.findUnique({
+      if ('$queryRaw' in db) {
+        await db.$queryRaw`SELECT id FROM "VmInventory" WHERE id = ${hostVmId} FOR UPDATE`;
+      }
+      const vm = await db.vmInventory.findUnique({
         where: { id: hostVmId },
         select: { id: true, environment: true, lifecycleState: true },
       });
@@ -237,17 +253,34 @@ export class DatabasesService {
   private async validateLogicalDatabaseComponentSelection(
     databaseEnvironment: string | null | undefined,
     componentIds: string[] | undefined,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
   ) {
     const ids = [...new Set(componentIds ?? [])].filter(Boolean);
     if (!ids.length) return;
 
-    const components = await this.prisma.applicationComponent.findMany({
+    const selected = await db.applicationComponent.findMany({
+      where: { id: { in: ids } },
+      select: {
+        id: true,
+        environment: { select: { id: true } },
+      },
+    });
+    const environmentIds = [
+      ...new Set(selected.map((component) => component.environment.id)),
+    ].sort();
+    for (const environmentId of environmentIds) {
+      await db.$queryRaw`SELECT id FROM "ApplicationEnvironment" WHERE id = ${environmentId} FOR UPDATE`;
+    }
+
+    const components = await db.applicationComponent.findMany({
       where: { id: { in: ids } },
       select: {
         id: true,
         environment: {
           select: {
+            id: true,
             name: true,
+            noDatabase: true,
             application: { select: { status: true } },
           },
         },
@@ -266,6 +299,15 @@ export class DatabasesService {
     if (archived) {
       throw new BadRequestException(
         `Archived Application Component ${archived.id} cannot be newly selected.`,
+      );
+    }
+
+    const noDatabase = components.find(
+      (component) => component.environment.noDatabase,
+    );
+    if (noDatabase) {
+      throw new BadRequestException(
+        `Application Component ${noDatabase.id} belongs to a No Database environment.`,
       );
     }
 
@@ -288,12 +330,34 @@ export class DatabasesService {
   private async validateExistingLogicalDatabaseTopology(
     databaseId: string,
     databaseEnvironment: string | null,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
   ) {
-    const logicalDatabases = await this.prisma.logicalDatabase.findMany({
+    const selected = await db.logicalDatabase.findMany({
       where: { databaseInventoryId: databaseId },
       select: {
         components: {
-          select: { id: true, environment: { select: { name: true } } },
+          select: { environment: { select: { id: true } } },
+        },
+      },
+    });
+    const environmentIds = [
+      ...new Set(
+        selected
+          .flatMap((logical) => logical.components)
+          .map((component) => component.environment.id),
+      ),
+    ].sort();
+    for (const environmentId of environmentIds) {
+      await db.$queryRaw`SELECT id FROM "ApplicationEnvironment" WHERE id = ${environmentId} FOR UPDATE`;
+    }
+    const logicalDatabases = await db.logicalDatabase.findMany({
+      where: { databaseInventoryId: databaseId },
+      select: {
+        components: {
+          select: {
+            id: true,
+            environment: { select: { id: true, name: true } },
+          },
         },
       },
     });
@@ -322,11 +386,15 @@ export class DatabasesService {
     }
   }
 
-  private async syncLogicalDatabases(databaseId: string, names: string[]) {
+  private async syncLogicalDatabases(
+    databaseId: string,
+    names: string[],
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ) {
     const desired = [
       ...new Set(names.map((name) => name.trim()).filter(Boolean)),
     ];
-    const existing = await this.prisma.logicalDatabase.findMany({
+    const existing = await db.logicalDatabase.findMany({
       where: { databaseInventoryId: databaseId },
       select: {
         id: true,
@@ -339,16 +407,15 @@ export class DatabasesService {
     for (const name of desired) {
       const current = existingByName.get(name);
       if (!current) {
-        await this.prisma.logicalDatabase.create({
+        await db.logicalDatabase.create({
           data: { databaseInventoryId: databaseId, name },
         });
         continue;
       }
       if (current.status === DatabaseStatus.ARCHIVED) {
-        await this.prisma.logicalDatabase.update({
-          where: { id: current.id },
-          data: { status: DatabaseStatus.ACTIVE },
-        });
+        throw new ConflictException(
+          `Logical Database "${name}" is archived. Restore it explicitly before including it in the Database metadata.`,
+        );
       }
     }
 
@@ -358,7 +425,7 @@ export class DatabasesService {
         !desiredSet.has(item.name) &&
         item.status !== DatabaseStatus.ARCHIVED
       ) {
-        await this.prisma.logicalDatabase.update({
+        await db.logicalDatabase.update({
           where: { id: item.id },
           data: { status: DatabaseStatus.ARCHIVED },
         });
@@ -448,6 +515,11 @@ export class DatabasesService {
   }
 
   async create(createDatabaseDto: CreateDatabaseDto, userId: string) {
+    if (createDatabaseDto.status === DatabaseStatus.ARCHIVED) {
+      throw new BadRequestException(
+        'Create the Database first, then use the dedicated archive action.',
+      );
+    }
     this.validateAccountUsernames(createDatabaseDto.accounts);
     await this.validateLogicalDatabaseScopes(
       undefined,
@@ -456,97 +528,105 @@ export class DatabasesService {
     const environment = this.normalizeEnvironment(
       createDatabaseDto.environment,
     );
-    const hostIdentity = await this.validateHostIdentity({
-      host: createDatabaseDto.host,
-      hostAssetId: createDatabaseDto.hostAssetId,
-      hostVmId: createDatabaseDto.hostVmId,
-      environment,
-    });
     const accountCreates = this.buildAccounts(createDatabaseDto.accounts);
 
-    const created = await this.prisma.databaseInventory.create({
-      data: {
-        name: createDatabaseDto.name.trim(),
-        engine: createDatabaseDto.engine.trim(),
-        version: this.sanitizeText(createDatabaseDto.version),
-        environment,
-        host: hostIdentity.host,
-        ipAddress: this.sanitizeText(createDatabaseDto.ipAddress),
-        port: this.sanitizeText(createDatabaseDto.port),
-        serviceName: this.sanitizeText(createDatabaseDto.serviceName),
-        owner: this.sanitizeText(createDatabaseDto.owner),
-        backupPolicy: this.sanitizeText(createDatabaseDto.backupPolicy),
-        replication: this.sanitizeText(createDatabaseDto.replication),
-        linkedApps: this.getOperationalClientIps(createDatabaseDto),
-        maintenanceWindow: this.sanitizeText(
-          createDatabaseDto.maintenanceWindow,
-        ),
-        status: createDatabaseDto.status
-          ? (this.sanitizeText(createDatabaseDto.status) as DatabaseStatus)
-          : undefined,
-        note: this.sanitizeText(createDatabaseDto.note),
-        responsibleParty: this.sanitizeText(createDatabaseDto.responsibleParty),
-        hostAssetId: hostIdentity.hostAssetId,
-        hostVmId: hostIdentity.hostVmId,
-        createdByUserId: userId,
-        ...(accountCreates.length
-          ? {
-              accounts: {
-                create: accountCreates,
-              },
-            }
-          : {}),
-        logicalDatabases: {
-          create: (createDatabaseDto.logicalDatabases ?? [])
-            .filter(Boolean)
-            .map((name) => ({ name: name.trim() })),
+    const created = await this.prisma.$transaction(async (tx) => {
+      const hostIdentity = await this.validateHostIdentity(
+        {
+          host: createDatabaseDto.host,
+          hostAssetId: createDatabaseDto.hostAssetId,
+          hostVmId: createDatabaseDto.hostVmId,
+          environment,
         },
-      },
-      include: {
-        accounts: {
-          include: { logicalDatabases: { select: { id: true, name: true } } },
+        tx,
+      );
+      const created = await tx.databaseInventory.create({
+        data: {
+          name: createDatabaseDto.name.trim(),
+          engine: createDatabaseDto.engine.trim(),
+          version: this.sanitizeText(createDatabaseDto.version),
+          environment,
+          host: hostIdentity.host,
+          ipAddress: this.sanitizeText(createDatabaseDto.ipAddress),
+          port: this.sanitizeText(createDatabaseDto.port),
+          serviceName: this.sanitizeText(createDatabaseDto.serviceName),
+          owner: this.sanitizeText(createDatabaseDto.owner),
+          backupPolicy: this.sanitizeText(createDatabaseDto.backupPolicy),
+          replication: this.sanitizeText(createDatabaseDto.replication),
+          linkedApps: this.getOperationalClientIps(createDatabaseDto),
+          maintenanceWindow: this.sanitizeText(
+            createDatabaseDto.maintenanceWindow,
+          ),
+          status: createDatabaseDto.status
+            ? (this.sanitizeText(createDatabaseDto.status) as DatabaseStatus)
+            : undefined,
+          note: this.sanitizeText(createDatabaseDto.note),
+          responsibleParty: this.sanitizeText(
+            createDatabaseDto.responsibleParty,
+          ),
+          hostAssetId: hostIdentity.hostAssetId,
+          hostVmId: hostIdentity.hostVmId,
+          createdByUserId: userId,
+          ...(accountCreates.length
+            ? {
+                accounts: {
+                  create: accountCreates,
+                },
+              }
+            : {}),
+          logicalDatabases: {
+            create: (createDatabaseDto.logicalDatabases ?? [])
+              .filter(Boolean)
+              .map((name) => ({ name: name.trim() })),
+          },
         },
-        logicalDatabases: {
-          include: {
-            components: {
-              select: {
-                id: true,
-                name: true,
-                environment: {
-                  select: {
-                    id: true,
-                    name: true,
-                    application: { select: { id: true, name: true } },
+        include: {
+          accounts: {
+            include: { logicalDatabases: { select: { id: true, name: true } } },
+          },
+          logicalDatabases: {
+            include: {
+              components: {
+                select: {
+                  id: true,
+                  name: true,
+                  environment: {
+                    select: {
+                      id: true,
+                      name: true,
+                      application: { select: { id: true, name: true } },
+                    },
                   },
                 },
               },
             },
           },
-        },
-        hostAsset: { select: { id: true, name: true, assetId: true } },
-        hostVm: { select: { id: true, name: true, systemName: true } },
-        createdByUser: true,
-        documentLinks: {
-          include: {
-            document: { select: { id: true, title: true, updatedAt: true } },
+          hostAsset: { select: { id: true, name: true, assetId: true } },
+          hostVm: { select: { id: true, name: true, systemName: true } },
+          createdByUser: true,
+          documentLinks: {
+            include: {
+              document: { select: { id: true, title: true, updatedAt: true } },
+            },
           },
         },
-      },
-    });
+      });
 
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.CREATE_DATABASE,
-        targetId: created.id,
-        details: JSON.stringify({
-          name: created.name,
-          engine: created.engine,
-          host: created.host,
-          hostAssetId: created.hostAssetId,
-          hostVmId: created.hostVmId,
-        }),
-      },
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.CREATE_DATABASE,
+          targetId: created.id,
+          details: JSON.stringify({
+            name: created.name,
+            engine: created.engine,
+            host: created.host,
+            hostAssetId: created.hostAssetId,
+            hostVmId: created.hostVmId,
+          }),
+        },
+      });
+      return created;
     });
 
     return this.toDetail(created);
@@ -930,11 +1010,12 @@ export class DatabasesService {
     databaseId: string,
     accounts: UpdateDatabaseDto['accounts'],
     removedAccountIds: string[] | undefined,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
   ) {
     if (accounts === undefined && removedAccountIds === undefined)
       return undefined;
 
-    const existing = await this.prisma.databaseAccount.findMany({
+    const existing = await db.databaseAccount.findMany({
       where: { databaseInventoryId: databaseId },
       select: { id: true, username: true },
     });
@@ -1069,209 +1150,273 @@ export class DatabasesService {
     updateDatabaseDto: UpdateDatabaseDto,
     userId: string,
   ) {
-    const current = await this.prisma.databaseInventory.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        environment: true,
-        host: true,
-        hostAssetId: true,
-        hostVmId: true,
-      },
-    });
-    if (!current) {
-      throw new NotFoundException(`Database ${id} not found`);
-    }
-
-    await this.validateLogicalDatabaseScopes(id, updateDatabaseDto.accounts);
-    const environment =
-      updateDatabaseDto.environment !== undefined
-        ? this.normalizeEnvironment(
-            updateDatabaseDto.environment,
-            current.environment,
-          )
-        : current.environment;
-    const hostIdentity = await this.validateHostIdentity({
-      host:
-        updateDatabaseDto.host !== undefined
-          ? updateDatabaseDto.host
-          : current.host,
-      hostAssetId:
-        updateDatabaseDto.hostAssetId !== undefined
-          ? updateDatabaseDto.hostAssetId
-          : current.hostAssetId,
-      hostVmId:
-        updateDatabaseDto.hostVmId !== undefined
-          ? updateDatabaseDto.hostVmId
-          : current.hostVmId,
-      environment,
-      existingHostAssetId: current.hostAssetId,
-      existingHostVmId: current.hostVmId,
-    });
-    if (environment !== current.environment) {
-      await this.validateExistingLogicalDatabaseTopology(id, environment);
-    }
-    const accountMutation = await this.prepareAccountMutation(
-      id,
-      updateDatabaseDto.accounts,
-      updateDatabaseDto.removedAccountIds,
-    );
-
-    const updated = await this.prisma.databaseInventory.update({
-      where: { id },
-      data: {
-        ...(updateDatabaseDto.name !== undefined
-          ? { name: updateDatabaseDto.name.trim() }
-          : {}),
-        ...(updateDatabaseDto.engine !== undefined
-          ? { engine: updateDatabaseDto.engine.trim() }
-          : {}),
-        ...(updateDatabaseDto.version !== undefined
-          ? { version: this.sanitizeText(updateDatabaseDto.version) }
-          : {}),
-        ...(updateDatabaseDto.environment !== undefined
-          ? {
-              environment,
-            }
-          : {}),
-        host: hostIdentity.host,
-        hostAssetId: hostIdentity.hostAssetId,
-        hostVmId: hostIdentity.hostVmId,
-        ...(updateDatabaseDto.ipAddress !== undefined
-          ? { ipAddress: this.sanitizeText(updateDatabaseDto.ipAddress) }
-          : {}),
-        ...(updateDatabaseDto.port !== undefined
-          ? { port: this.sanitizeText(updateDatabaseDto.port) }
-          : {}),
-        ...(updateDatabaseDto.serviceName !== undefined
-          ? { serviceName: this.sanitizeText(updateDatabaseDto.serviceName) }
-          : {}),
-        ...(updateDatabaseDto.owner !== undefined
-          ? { owner: this.sanitizeText(updateDatabaseDto.owner) }
-          : {}),
-        ...(updateDatabaseDto.backupPolicy !== undefined
-          ? { backupPolicy: this.sanitizeText(updateDatabaseDto.backupPolicy) }
-          : {}),
-        ...(updateDatabaseDto.replication !== undefined
-          ? { replication: this.sanitizeText(updateDatabaseDto.replication) }
-          : {}),
-        ...(updateDatabaseDto.operationalClientIps !== undefined ||
-        updateDatabaseDto.linkedApps !== undefined
-          ? {
-              linkedApps: this.getOperationalClientIps(updateDatabaseDto),
-            }
-          : {}),
-        ...(updateDatabaseDto.maintenanceWindow !== undefined
-          ? {
-              maintenanceWindow: this.sanitizeText(
-                updateDatabaseDto.maintenanceWindow,
-              ),
-            }
-          : {}),
-        ...(updateDatabaseDto.status !== undefined
-          ? { status: updateDatabaseDto.status }
-          : {}),
-        ...(updateDatabaseDto.note !== undefined
-          ? { note: this.sanitizeText(updateDatabaseDto.note) }
-          : {}),
-        ...(updateDatabaseDto.responsibleParty !== undefined
-          ? {
-              responsibleParty: this.sanitizeText(
-                updateDatabaseDto.responsibleParty,
-              ),
-            }
-          : {}),
-        ...(accountMutation ? { accounts: accountMutation } : {}),
-      },
-      include: {
-        accounts: {
-          include: { logicalDatabases: { select: { id: true, name: true } } },
+    await this.prisma.$transaction(async (tx) => {
+      await lockTopologyWrites(tx);
+      await tx.$queryRaw`SELECT id FROM "DatabaseInventory" WHERE id = ${id} FOR UPDATE`;
+      const current = await tx.databaseInventory.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          status: true,
+          environment: true,
+          host: true,
+          hostAssetId: true,
+          hostVmId: true,
         },
-        logicalDatabases: {
-          include: {
-            components: {
-              select: {
-                id: true,
-                name: true,
-                environment: {
-                  select: {
-                    id: true,
-                    name: true,
-                    application: { select: { id: true, name: true } },
+      });
+      if (!current) throw new NotFoundException(`Database ${id} not found`);
+      assertLifecycleWriteAllowed(
+        'Database',
+        current.status ?? DatabaseStatus.ACTIVE,
+        DatabaseStatus.ARCHIVED,
+        updateDatabaseDto.status,
+      );
+      const environment =
+        updateDatabaseDto.environment !== undefined
+          ? this.normalizeEnvironment(
+              updateDatabaseDto.environment,
+              current.environment,
+            )
+          : current.environment;
+      await this.validateLogicalDatabaseScopes(
+        id,
+        updateDatabaseDto.accounts,
+        tx,
+      );
+      const hostIdentity = await this.validateHostIdentity(
+        {
+          host:
+            updateDatabaseDto.host !== undefined
+              ? updateDatabaseDto.host
+              : current.host,
+          hostAssetId:
+            updateDatabaseDto.hostAssetId !== undefined
+              ? updateDatabaseDto.hostAssetId
+              : current.hostAssetId,
+          hostVmId:
+            updateDatabaseDto.hostVmId !== undefined
+              ? updateDatabaseDto.hostVmId
+              : current.hostVmId,
+          environment,
+          existingHostAssetId: current.hostAssetId,
+          existingHostVmId: current.hostVmId,
+        },
+        tx,
+      );
+      if (environment !== current.environment) {
+        await this.validateExistingLogicalDatabaseTopology(id, environment, tx);
+      }
+      const accountMutation = await this.prepareAccountMutation(
+        id,
+        updateDatabaseDto.accounts,
+        updateDatabaseDto.removedAccountIds,
+        tx,
+      );
+      const updated = await tx.databaseInventory.update({
+        where: { id },
+        data: {
+          ...(updateDatabaseDto.name !== undefined
+            ? { name: updateDatabaseDto.name.trim() }
+            : {}),
+          ...(updateDatabaseDto.engine !== undefined
+            ? { engine: updateDatabaseDto.engine.trim() }
+            : {}),
+          ...(updateDatabaseDto.version !== undefined
+            ? { version: this.sanitizeText(updateDatabaseDto.version) }
+            : {}),
+          ...(updateDatabaseDto.environment !== undefined
+            ? {
+                environment,
+              }
+            : {}),
+          host: hostIdentity.host,
+          hostAssetId: hostIdentity.hostAssetId,
+          hostVmId: hostIdentity.hostVmId,
+          ...(updateDatabaseDto.ipAddress !== undefined
+            ? { ipAddress: this.sanitizeText(updateDatabaseDto.ipAddress) }
+            : {}),
+          ...(updateDatabaseDto.port !== undefined
+            ? { port: this.sanitizeText(updateDatabaseDto.port) }
+            : {}),
+          ...(updateDatabaseDto.serviceName !== undefined
+            ? { serviceName: this.sanitizeText(updateDatabaseDto.serviceName) }
+            : {}),
+          ...(updateDatabaseDto.owner !== undefined
+            ? { owner: this.sanitizeText(updateDatabaseDto.owner) }
+            : {}),
+          ...(updateDatabaseDto.backupPolicy !== undefined
+            ? {
+                backupPolicy: this.sanitizeText(updateDatabaseDto.backupPolicy),
+              }
+            : {}),
+          ...(updateDatabaseDto.replication !== undefined
+            ? { replication: this.sanitizeText(updateDatabaseDto.replication) }
+            : {}),
+          ...(updateDatabaseDto.operationalClientIps !== undefined ||
+          updateDatabaseDto.linkedApps !== undefined
+            ? {
+                linkedApps: this.getOperationalClientIps(updateDatabaseDto),
+              }
+            : {}),
+          ...(updateDatabaseDto.maintenanceWindow !== undefined
+            ? {
+                maintenanceWindow: this.sanitizeText(
+                  updateDatabaseDto.maintenanceWindow,
+                ),
+              }
+            : {}),
+          ...(updateDatabaseDto.status !== undefined
+            ? { status: updateDatabaseDto.status }
+            : {}),
+          ...(updateDatabaseDto.note !== undefined
+            ? { note: this.sanitizeText(updateDatabaseDto.note) }
+            : {}),
+          ...(updateDatabaseDto.responsibleParty !== undefined
+            ? {
+                responsibleParty: this.sanitizeText(
+                  updateDatabaseDto.responsibleParty,
+                ),
+              }
+            : {}),
+          ...(accountMutation ? { accounts: accountMutation } : {}),
+        },
+        include: {
+          accounts: {
+            include: { logicalDatabases: { select: { id: true, name: true } } },
+          },
+          logicalDatabases: {
+            include: {
+              components: {
+                select: {
+                  id: true,
+                  name: true,
+                  environment: {
+                    select: {
+                      id: true,
+                      name: true,
+                      application: { select: { id: true, name: true } },
+                    },
                   },
                 },
               },
             },
           },
-        },
-        hostAsset: { select: { id: true, name: true, assetId: true } },
-        hostVm: { select: { id: true, name: true, systemName: true } },
-        createdByUser: true,
-        documentLinks: {
-          include: {
-            document: { select: { id: true, title: true, updatedAt: true } },
+          hostAsset: { select: { id: true, name: true, assetId: true } },
+          hostVm: { select: { id: true, name: true, systemName: true } },
+          createdByUser: true,
+          documentLinks: {
+            include: {
+              document: { select: { id: true, title: true, updatedAt: true } },
+            },
           },
         },
-      },
-    });
+      });
 
-    if (updateDatabaseDto.logicalDatabases !== undefined) {
-      await this.syncLogicalDatabases(id, updateDatabaseDto.logicalDatabases);
-    }
+      if (updateDatabaseDto.logicalDatabases !== undefined) {
+        await this.syncLogicalDatabases(
+          id,
+          updateDatabaseDto.logicalDatabases,
+          tx,
+        );
+      }
 
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.UPDATE_DATABASE,
-        targetId: updated.id,
-        details: JSON.stringify({
-          name: updated.name,
-          engine: updated.engine,
-        }),
-      },
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.UPDATE_DATABASE,
+          targetId: updated.id,
+          details: JSON.stringify({
+            name: updated.name,
+            engine: updated.engine,
+          }),
+        },
+      });
+      return updated;
     });
 
     return this.findOne(id);
   }
 
   async remove(id: string, userId: string) {
-    const db = await this.findOne(id);
-    const archived = await this.prisma.databaseInventory.update({
-      where: { id },
-      data: { status: DatabaseStatus.ARCHIVED },
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "DatabaseInventory" WHERE id = ${id} FOR UPDATE`;
+      const db = await tx.databaseInventory.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          name: true,
+          host: true,
+          status: true,
+        },
+      });
+      if (!db) throw new NotFoundException(`Database ${id} not found`);
+      if (db.status === DatabaseStatus.ARCHIVED) {
+        throw new ConflictException('Database is already archived.');
+      }
+      const archived = await tx.databaseInventory.update({
+        where: { id },
+        data: {
+          status: DatabaseStatus.ARCHIVED,
+          statusBeforeArchive: db.status,
+          statusWasUnknownBeforeArchive: db.status === null,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.ARCHIVE_DATABASE,
+          targetId: id,
+          details: JSON.stringify({ name: db.name, host: db.host }),
+        },
+      });
+      return archived;
     });
-
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.DELETE_DATABASE,
-        targetId: id,
-        details: JSON.stringify({
-          name: db.name,
-          host: db.host,
-        }),
-      },
-    });
-
-    return archived;
   }
 
   async restore(id: string, userId: string) {
-    const restored = await this.prisma.databaseInventory.update({
-      where: { id },
-      data: { status: DatabaseStatus.ACTIVE },
-    });
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.UPDATE_DATABASE,
-        targetId: id,
-        details: JSON.stringify({
-          name: restored.name,
-          status: DatabaseStatus.ACTIVE,
-          restored: true,
-        }),
-      },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "DatabaseInventory" WHERE id = ${id} FOR UPDATE`;
+      const archived = await tx.databaseInventory.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          name: true,
+          status: true,
+          statusBeforeArchive: true,
+          statusWasUnknownBeforeArchive: true,
+        },
+      });
+      if (!archived) throw new NotFoundException(`Database ${id} not found`);
+      if (archived.status !== DatabaseStatus.ARCHIVED) {
+        throw new ConflictException('Database is not archived.');
+      }
+      const status = archived.statusWasUnknownBeforeArchive
+        ? null
+        : getRestoreStatus(
+            archived.statusBeforeArchive,
+            DatabaseStatus.ARCHIVED,
+            DatabaseStatus.ACTIVE,
+          );
+      await tx.databaseInventory.update({
+        where: { id },
+        data: {
+          status,
+          statusBeforeArchive: null,
+          statusWasUnknownBeforeArchive: false,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.RESTORE_DATABASE,
+          targetId: id,
+          details: JSON.stringify({
+            name: archived.name,
+            status,
+            restored: true,
+          }),
+        },
+      });
     });
     return this.findOne(id);
   }
@@ -1281,56 +1426,64 @@ export class DatabasesService {
     dto: LogicalDatabaseDto,
     userId: string,
   ) {
-    const database = await this.findOne(id);
-    if (database.status === DatabaseStatus.ARCHIVED) {
-      throw new BadRequestException(
-        'Archived Database records are read-only until restored.',
-      );
-    }
-    if (dto.componentIds?.length) {
+    const logical = await this.prisma.$transaction(async (tx) => {
+      await lockTopologyWrites(tx);
+      await tx.$queryRaw`SELECT id FROM "DatabaseInventory" WHERE id = ${id} FOR UPDATE`;
+      const database = await tx.databaseInventory.findUnique({
+        where: { id },
+        select: { id: true, environment: true, status: true },
+      });
+      if (!database) throw new NotFoundException(`Database ${id} not found`);
+      if (database.status === DatabaseStatus.ARCHIVED) {
+        throw new ConflictException(
+          'Archived Database records are read-only until restored.',
+        );
+      }
       await this.validateLogicalDatabaseComponentSelection(
         database.environment,
         dto.componentIds,
+        tx,
       );
-    }
-    const logical = await this.prisma.logicalDatabase.create({
-      data: {
-        databaseInventoryId: id,
-        name: dto.name.trim(),
-        description: this.sanitizeText(dto.description),
-        ...(dto.componentIds?.length
-          ? {
-              components: {
-                connect: dto.componentIds.map((componentId) => ({
-                  id: componentId,
-                })),
-              },
-            }
-          : {}),
-      },
-      include: {
-        components: {
-          select: {
-            id: true,
-            name: true,
-            environment: {
-              select: {
-                id: true,
-                name: true,
-                application: { select: { id: true, name: true } },
+      const logical = await tx.logicalDatabase.create({
+        data: {
+          databaseInventoryId: id,
+          name: dto.name.trim(),
+          description: this.sanitizeText(dto.description),
+          ...(dto.componentIds?.length
+            ? {
+                components: {
+                  connect: dto.componentIds.map((componentId) => ({
+                    id: componentId,
+                  })),
+                },
+              }
+            : {}),
+        },
+        include: {
+          components: {
+            select: {
+              id: true,
+              name: true,
+              environment: {
+                select: {
+                  id: true,
+                  name: true,
+                  application: { select: { id: true, name: true } },
+                },
               },
             },
           },
         },
-      },
-    });
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.UPDATE_DATABASE,
-        targetId: id,
-        details: JSON.stringify({ logicalDatabase: logical.name }),
-      },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.UPDATE_DATABASE,
+          targetId: id,
+          details: JSON.stringify({ logicalDatabase: logical.name }),
+        },
+      });
+      return logical;
     });
     return logical;
   }
@@ -1341,112 +1494,167 @@ export class DatabasesService {
     dto: LogicalDatabaseDto,
     userId: string,
   ) {
-    const existing = await this.prisma.logicalDatabase.findFirst({
-      where: { id: logicalId, databaseInventoryId: id },
-    });
-    if (!existing)
-      throw new NotFoundException(`Logical database ${logicalId} not found`);
-    const database = await this.findOne(id);
-    if (database.status === DatabaseStatus.ARCHIVED) {
-      throw new BadRequestException(
-        'Archived Database records are read-only until restored.',
-      );
-    }
-    if (dto.componentIds) {
+    const logical = await this.prisma.$transaction(async (tx) => {
+      await lockTopologyWrites(tx);
+      await tx.$queryRaw`SELECT id FROM "DatabaseInventory" WHERE id = ${id} FOR UPDATE`;
+      const database = await tx.databaseInventory.findUnique({
+        where: { id },
+        select: { id: true, environment: true, status: true },
+      });
+      if (!database) throw new NotFoundException(`Database ${id} not found`);
+      if (database.status === DatabaseStatus.ARCHIVED) {
+        throw new ConflictException(
+          'Archived Database records are read-only until restored.',
+        );
+      }
+      await tx.$queryRaw`SELECT id FROM "LogicalDatabase" WHERE id = ${logicalId} AND "databaseInventoryId" = ${id} FOR UPDATE`;
+      const existing = await tx.logicalDatabase.findFirst({
+        where: { id: logicalId, databaseInventoryId: id },
+      });
+      if (!existing)
+        throw new NotFoundException(`Logical database ${logicalId} not found`);
+      if (existing.status === DatabaseStatus.ARCHIVED) {
+        throw new ConflictException(
+          'Archived Logical Databases are read-only until restored.',
+        );
+      }
       await this.validateLogicalDatabaseComponentSelection(
         database.environment,
         dto.componentIds,
+        tx,
       );
-    }
-    const logical = await this.prisma.logicalDatabase.update({
-      where: { id: logicalId },
-      data: {
-        name: dto.name.trim(),
-        description: this.sanitizeText(dto.description),
-        ...(dto.componentIds
-          ? {
-              components: {
-                set: dto.componentIds.map((componentId) => ({
-                  id: componentId,
-                })),
-              },
-            }
-          : {}),
-      },
-      include: {
-        components: {
-          select: {
-            id: true,
-            name: true,
-            environment: {
-              select: {
-                id: true,
-                name: true,
-                application: { select: { id: true, name: true } },
+      const logical = await tx.logicalDatabase.update({
+        where: { id: logicalId },
+        data: {
+          name: dto.name.trim(),
+          description: this.sanitizeText(dto.description),
+          ...(dto.componentIds
+            ? {
+                components: {
+                  set: dto.componentIds.map((componentId) => ({
+                    id: componentId,
+                  })),
+                },
+              }
+            : {}),
+        },
+        include: {
+          components: {
+            select: {
+              id: true,
+              name: true,
+              environment: {
+                select: {
+                  id: true,
+                  name: true,
+                  application: { select: { id: true, name: true } },
+                },
               },
             },
           },
         },
-      },
-    });
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.UPDATE_DATABASE,
-        targetId: id,
-        details: JSON.stringify({ logicalDatabase: logical.name }),
-      },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.UPDATE_DATABASE,
+          targetId: id,
+          details: JSON.stringify({ logicalDatabase: logical.name }),
+        },
+      });
+      return logical;
     });
     return logical;
   }
 
   async deleteLogicalDatabase(id: string, logicalId: string, userId: string) {
-    const existing = await this.prisma.logicalDatabase.findFirst({
-      where: { id: logicalId, databaseInventoryId: id },
-    });
-    if (!existing)
-      throw new NotFoundException(`Logical database ${logicalId} not found`);
-
-    const archived = await this.prisma.logicalDatabase.update({
-      where: { id: logicalId },
-      data: { status: DatabaseStatus.ARCHIVED },
-    });
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.UPDATE_DATABASE,
-        targetId: id,
-        details: JSON.stringify({
-          logicalDatabase: existing.name,
-          archived: true,
-        }),
-      },
+    const archived = await this.prisma.$transaction(async (tx) => {
+      await lockTopologyWrites(tx);
+      await tx.$queryRaw`SELECT id FROM "DatabaseInventory" WHERE id = ${id} FOR UPDATE`;
+      const database = await tx.databaseInventory.findUnique({
+        where: { id },
+        select: { id: true, status: true },
+      });
+      if (!database) throw new NotFoundException(`Database ${id} not found`);
+      if (database.status === DatabaseStatus.ARCHIVED) {
+        throw new ConflictException(
+          'Restore the parent Database before changing a Logical Database.',
+        );
+      }
+      await tx.$queryRaw`SELECT id FROM "LogicalDatabase" WHERE id = ${logicalId} AND "databaseInventoryId" = ${id} FOR UPDATE`;
+      const existing = await tx.logicalDatabase.findFirst({
+        where: { id: logicalId, databaseInventoryId: id },
+      });
+      if (!existing)
+        throw new NotFoundException(`Logical database ${logicalId} not found`);
+      if (existing.status === DatabaseStatus.ARCHIVED) {
+        throw new ConflictException('Logical Database is already archived.');
+      }
+      const archived = await tx.logicalDatabase.update({
+        where: { id: logicalId },
+        data: { status: DatabaseStatus.ARCHIVED },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.UPDATE_DATABASE,
+          targetId: id,
+          details: JSON.stringify({
+            logicalDatabase: existing.name,
+            archived: true,
+          }),
+        },
+      });
+      return archived;
     });
     return archived;
   }
 
   async restoreLogicalDatabase(id: string, logicalId: string, userId: string) {
-    const existing = await this.prisma.logicalDatabase.findFirst({
-      where: { id: logicalId, databaseInventoryId: id },
-    });
-    if (!existing) {
-      throw new NotFoundException(`Logical database ${logicalId} not found`);
-    }
-
-    const restored = await this.prisma.logicalDatabase.update({
-      where: { id: logicalId },
-      data: { status: DatabaseStatus.ACTIVE },
-    });
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.UPDATE_DATABASE,
-        targetId: id,
-        details: JSON.stringify({
-          logicalDatabase: existing.name,
-          restored: true,
-        }),
-      },
+    const restored = await this.prisma.$transaction(async (tx) => {
+      await lockTopologyWrites(tx);
+      await tx.$queryRaw`SELECT id FROM "DatabaseInventory" WHERE id = ${id} FOR UPDATE`;
+      const database = await tx.databaseInventory.findUnique({
+        where: { id },
+        select: { id: true, status: true, environment: true },
+      });
+      if (!database) throw new NotFoundException(`Database ${id} not found`);
+      if (database.status === DatabaseStatus.ARCHIVED) {
+        throw new ConflictException(
+          'Restore the parent Database before restoring its Logical Database.',
+        );
+      }
+      await tx.$queryRaw`SELECT id FROM "LogicalDatabase" WHERE id = ${logicalId} AND "databaseInventoryId" = ${id} FOR UPDATE`;
+      const existing = await tx.logicalDatabase.findFirst({
+        where: { id: logicalId, databaseInventoryId: id },
+        include: { components: { select: { id: true } } },
+      });
+      if (!existing)
+        throw new NotFoundException(`Logical database ${logicalId} not found`);
+      if (existing.status !== DatabaseStatus.ARCHIVED) {
+        throw new ConflictException('Logical Database is not archived.');
+      }
+      await this.validateLogicalDatabaseComponentSelection(
+        database.environment,
+        existing.components.map(({ id: componentId }) => componentId),
+        tx,
+      );
+      const restored = await tx.logicalDatabase.update({
+        where: { id: logicalId },
+        data: { status: DatabaseStatus.ACTIVE },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.UPDATE_DATABASE,
+          targetId: id,
+          details: JSON.stringify({
+            logicalDatabase: existing.name,
+            restored: true,
+          }),
+        },
+      });
+      return restored;
     });
     return restored;
   }

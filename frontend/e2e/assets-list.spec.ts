@@ -190,7 +190,7 @@ test.describe("Assets List Page Features", () => {
     await page.getByLabel("Filter by owner").fill("missing-team");
     await expect(page.getByText("No assets found")).toBeVisible();
     await expect(
-      page.getByText("No assets match your current search or filter criteria."),
+      page.getByText("No assets match the selected filters."),
     ).toBeVisible();
 
     await page.getByRole("button", { name: "Clear filters" }).click();

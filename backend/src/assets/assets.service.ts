@@ -1,14 +1,28 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateAssetDto } from './dto/create-asset.dto';
 import { UpdateAssetDto } from './dto/update-asset.dto';
-import { AssetStatus, AssetType, AuditAction, Prisma } from '@prisma/client';
+import {
+  ApplicationStatus,
+  AssetStatus,
+  AssetType,
+  AuditAction,
+  Prisma,
+} from '../generated/prisma/client';
 import { CredentialsService } from '../credentials/credentials.service';
+import { lockTopologyWrites } from '../common/topology-write-lock';
 import { evaluateAssetCompleteness } from '../data-quality/completeness';
+import {
+  assertLifecycleWriteAllowed,
+  getRestoreStatus,
+} from '../common/lifecycle-policy';
+
+const ASSET_HIERARCHY_LOCK_KEY = 3417738210101n;
 
 type AssetWithRelations = Prisma.AssetGetPayload<{
   include: {
@@ -21,6 +35,18 @@ type AssetWithRelations = Prisma.AssetGetPayload<{
     parent: true;
     children: true;
     credentials: true;
+    hostedDatabases: {
+      take: 25;
+      orderBy: { name: 'asc' };
+      select: {
+        id: true;
+        name: true;
+        engine: true;
+        environment: true;
+        status: true;
+      };
+    };
+    _count: { select: { hostedDatabases: true } };
     componentLinks: true;
     documentLinks: {
       include: {
@@ -102,6 +128,7 @@ export class AssetsService {
   }
 
   private async validateComponentLinks(
+    tx: Prisma.TransactionClient,
     dto: CreateAssetDto | UpdateAssetDto,
     assetId?: string,
   ) {
@@ -109,12 +136,28 @@ export class AssetsService {
     if (!links?.length) return links;
 
     const ids = links.map((link) => link.componentId);
-    const count = await this.prisma.applicationComponent.count({
+    const components = await tx.applicationComponent.findMany({
       where: { id: { in: ids } },
+      select: {
+        id: true,
+        environment: {
+          select: { application: { select: { status: true } } },
+        },
+      },
     });
-    if (count !== ids.length) {
+    if (components.length !== ids.length) {
       throw new BadRequestException(
         'Asset component links must reference existing application components',
+      );
+    }
+    if (
+      components.some(
+        (component) =>
+          component.environment.application.status !== ApplicationStatus.ACTIVE,
+      )
+    ) {
+      throw new BadRequestException(
+        'Asset component links must reference active Applications.',
       );
     }
 
@@ -124,11 +167,10 @@ export class AssetsService {
         .map((link) => link.componentId),
     );
     if (assetId && requestedPrimaryComponentIds.size > 0) {
-      const existingPrimaryLinks =
-        await this.prisma.applicationComponentAsset.findMany({
-          where: { assetId, relationType: 'PRIMARY' },
-          select: { componentId: true },
-        });
+      const existingPrimaryLinks = await tx.applicationComponentAsset.findMany({
+        where: { assetId, relationType: 'PRIMARY' },
+        select: { componentId: true },
+      });
       const conflictingLink = existingPrimaryLinks.find(
         (link) => !requestedPrimaryComponentIds.has(link.componentId),
       );
@@ -258,7 +300,6 @@ export class AssetsService {
     dto: CreateAssetDto | UpdateAssetDto,
     existingEncryptedPasswords = new Map<string, string>(),
   ) {
-    const componentLinks = this.normalizeComponentLinks(dto);
     return {
       // Recreate credentials before IP allocations so explicit FK links can
       // connect to preserved credential IDs in the same nested write.
@@ -302,15 +343,52 @@ export class AssetsService {
             },
           }
         : {}),
-      ...(componentLinks !== undefined
-        ? {
-            componentLinks: {
-              deleteMany: {},
-              create: componentLinks,
-            },
-          }
-        : {}),
     };
+  }
+
+  private async replaceComponentLinks(
+    tx: Prisma.TransactionClient,
+    assetId: string,
+    links: Array<{
+      componentId: string;
+      relationType: string;
+      responsibleParty: string | null;
+    }>,
+    existingLinks: Array<{
+      componentId: string;
+      responsibleParty: string | null;
+    }>,
+  ) {
+    const componentIds = links.map((link) => link.componentId);
+    await tx.applicationComponentAsset.deleteMany({
+      where: {
+        assetId,
+        ...(componentIds.length
+          ? { componentId: { notIn: componentIds } }
+          : {}),
+      },
+    });
+
+    const existingByComponentId = new Map(
+      existingLinks.map((link) => [link.componentId, link]),
+    );
+    for (const link of links) {
+      const existing = existingByComponentId.get(link.componentId);
+      const responsibleParty =
+        link.responsibleParty || existing?.responsibleParty || null;
+      if (existing) {
+        await tx.applicationComponentAsset.update({
+          where: {
+            componentId_assetId: { componentId: link.componentId, assetId },
+          },
+          data: { relationType: link.relationType, responsibleParty },
+        });
+      } else {
+        await tx.applicationComponentAsset.create({
+          data: { assetId, ...link, responsibleParty },
+        });
+      }
+    }
   }
 
   private toDetail(asset: AssetWithRelations) {
@@ -344,6 +422,7 @@ export class AssetsService {
   private async validateParentSelection(
     currentAssetId: string | undefined,
     parentId: string | null | undefined,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
   ) {
     const normalizedParentId = parentId?.trim();
     if (!normalizedParentId) return;
@@ -369,7 +448,7 @@ export class AssetsService {
       visited.add(cursor);
 
       const node: { id: string; parentId: string | null } | null =
-        await this.prisma.asset.findUnique({
+        await db.asset.findUnique({
           where: { id: cursor },
           select: { id: true, parentId: true },
         });
@@ -432,8 +511,11 @@ export class AssetsService {
   }
 
   async create(createAssetDto: CreateAssetDto, userId: string) {
-    await this.validateParentSelection(undefined, createAssetDto.parentId);
-    await this.validateComponentLinks(createAssetDto);
+    if (createAssetDto.status === AssetStatus.ARCHIVED) {
+      throw new BadRequestException(
+        'Use the dedicated Asset archive action after creating the record.',
+      );
+    }
     const normalizedIdentity = await this.validateUniqueAssetIdentifiers(
       createAssetDto.assetId,
       createAssetDto.sn,
@@ -491,6 +573,21 @@ export class AssetsService {
     void _manageType;
 
     const created = await this.prisma.$transaction(async (tx) => {
+      if (
+        createAssetDto.componentLinks !== undefined ||
+        createAssetDto.componentIds !== undefined
+      ) {
+        await lockTopologyWrites(tx);
+        await this.validateComponentLinks(tx, createAssetDto);
+      }
+      if (createAssetDto.parentId?.trim()) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${ASSET_HIERARCHY_LOCK_KEY})`;
+        await this.validateParentSelection(
+          undefined,
+          createAssetDto.parentId,
+          tx,
+        );
+      }
       const asset = await tx.asset.create({
         data: {
           ...assetData,
@@ -511,6 +608,18 @@ export class AssetsService {
           parent: true,
           children: true,
           credentials: true,
+          hostedDatabases: {
+            take: 25,
+            orderBy: { name: 'asc' },
+            select: {
+              id: true,
+              name: true,
+              engine: true,
+              environment: true,
+              status: true,
+            },
+          },
+          _count: { select: { hostedDatabases: true } },
           componentLinks: {
             include: {
               component: {
@@ -568,23 +677,22 @@ export class AssetsService {
         createAssetDto.ips ?? [],
         credentialIds,
       );
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.CREATE_ASSET,
+          targetId: asset.id,
+          details: JSON.stringify({
+            name: asset.name,
+            type: asset.type,
+            assetId: asset.assetId,
+          }),
+        },
+      });
       return asset;
     });
 
     const typedCreated = created as unknown as AssetWithRelations;
-
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.CREATE_ASSET,
-        targetId: typedCreated.id,
-        details: JSON.stringify({
-          name: typedCreated.name,
-          type: typedCreated.type,
-          assetId: typedCreated.assetId,
-        }),
-      },
-    });
 
     return linkedCredentialIds.length
       ? this.findOne(typedCreated.id)
@@ -832,6 +940,18 @@ export class AssetsService {
         parent: true,
         children: true,
         credentials: true,
+        hostedDatabases: {
+          take: 25,
+          orderBy: { name: 'asc' },
+          select: {
+            id: true,
+            name: true,
+            engine: true,
+            environment: true,
+            status: true,
+          },
+        },
+        _count: { select: { hostedDatabases: true } },
         componentLinks: {
           include: {
             component: {
@@ -907,8 +1027,13 @@ export class AssetsService {
   }
 
   async update(id: string, updateAssetDto: UpdateAssetDto, userId: string) {
-    await this.findOne(id);
-    await this.validateParentSelection(id, updateAssetDto.parentId);
+    const current = await this.findOne(id);
+    assertLifecycleWriteAllowed(
+      'Asset',
+      current.status,
+      AssetStatus.ARCHIVED,
+      updateAssetDto.status,
+    );
     const normalizedIdentity = await this.validateUniqueAssetIdentifiers(
       updateAssetDto.assetId,
       updateAssetDto.sn,
@@ -999,9 +1124,69 @@ export class AssetsService {
           })
         : [];
 
-    await this.validateComponentLinks(updateAssetDto, id);
-
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (componentLinks !== undefined || componentIds !== undefined) {
+        await lockTopologyWrites(tx);
+      }
+      await tx.$queryRaw`SELECT id FROM "Asset" WHERE id = ${id} FOR UPDATE`;
+      const lockedAsset = await tx.asset.findUnique({
+        where: { id },
+        select: { id: true, status: true },
+      });
+      if (!lockedAsset) throw new NotFoundException(`Asset ${id} not found`);
+      const normalizedComponentLinks =
+        this.normalizeComponentLinks(updateAssetDto);
+      const existingComponentLinks =
+        normalizedComponentLinks !== undefined
+          ? await tx.applicationComponentAsset.findMany({
+              where: { assetId: id },
+              select: { componentId: true, responsibleParty: true },
+            })
+          : [];
+      const existingByComponentId = new Map(
+        existingComponentLinks.map((link) => [link.componentId, link]),
+      );
+      const reconciledComponentLinks = normalizedComponentLinks?.map(
+        (link) => ({
+          ...link,
+          responsibleParty:
+            link.responsibleParty ||
+            existingByComponentId.get(link.componentId)?.responsibleParty ||
+            null,
+        }),
+      );
+      if (reconciledComponentLinks !== undefined) {
+        await this.validateComponentLinks(
+          tx,
+          {
+            ...updateAssetDto,
+            componentLinks: reconciledComponentLinks.map(
+              ({ componentId, relationType }) => ({
+                componentId,
+                relationType,
+              }),
+            ),
+            componentIds: undefined,
+          },
+          id,
+        );
+        await this.replaceComponentLinks(
+          tx,
+          id,
+          reconciledComponentLinks,
+          existingComponentLinks,
+        );
+      }
+      assertLifecycleWriteAllowed(
+        'Asset',
+        lockedAsset.status,
+        AssetStatus.ARCHIVED,
+        updateAssetDto.status,
+      );
+      if (assetData.parentId !== undefined) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${ASSET_HIERARCHY_LOCK_KEY})`;
+        await this.validateParentSelection(id, assetData.parentId, tx);
+      }
       const asset = await tx.asset.update({
         where: { id },
         data: {
@@ -1019,10 +1204,7 @@ export class AssetsService {
                   updateAssetDto.customMetadata as Prisma.InputJsonValue,
               }
             : {}),
-          ...(ips !== undefined ||
-          credentials !== undefined ||
-          componentIds !== undefined ||
-          componentLinks !== undefined
+          ...(ips !== undefined || credentials !== undefined
             ? this.buildReplaceRelations(
                 {
                   ...updateAssetDto,
@@ -1031,8 +1213,6 @@ export class AssetsService {
                     credentials !== undefined
                       ? (normalizedCredentials ?? [])
                       : undefined,
-                  componentIds,
-                  componentLinks,
                 },
                 new Map(
                   existingCredentialRecords.map((credential) => [
@@ -1123,67 +1303,95 @@ export class AssetsService {
         }
       }
 
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.UPDATE_ASSET,
+          targetId: asset.id,
+          details: JSON.stringify({
+            name: asset.name,
+            type: asset.type,
+            assetId: asset.assetId,
+          }),
+        },
+      });
+
       return asset;
     });
 
     const typedUpdated = updated as unknown as AssetWithRelations;
-
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.UPDATE_ASSET,
-        targetId: typedUpdated.id,
-        details: JSON.stringify({
-          name: typedUpdated.name,
-          type: typedUpdated.type,
-          assetId: typedUpdated.assetId,
-        }),
-      },
-    });
 
     return ips !== undefined || credentials !== undefined
       ? this.findOne(id)
       : this.toDetail(typedUpdated);
   }
   async remove(id: string, userId: string) {
-    const asset = await this.findOne(id);
-
-    const archived = await this.prisma.asset.update({
-      where: { id },
-      data: { status: AssetStatus.ARCHIVED },
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Asset" WHERE id = ${id} FOR UPDATE`;
+      const asset = await tx.asset.findUnique({
+        where: { id },
+        select: { id: true, name: true, type: true, status: true },
+      });
+      if (!asset) throw new NotFoundException(`Asset ${id} not found`);
+      if (asset.status === AssetStatus.ARCHIVED) {
+        throw new ConflictException('Asset is already archived.');
+      }
+      const archived = await tx.asset.update({
+        where: { id },
+        data: {
+          status: AssetStatus.ARCHIVED,
+          statusBeforeArchive: asset.status,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.ARCHIVE_ASSET,
+          targetId: id,
+          details: JSON.stringify({ name: asset.name, type: asset.type }),
+        },
+      });
+      return archived;
     });
-
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.DELETE_ASSET,
-        targetId: id,
-        details: JSON.stringify({
-          name: asset.name,
-          type: asset.type,
-        }),
-      },
-    });
-
-    return archived;
   }
 
   async restore(id: string, userId: string) {
-    const asset = await this.prisma.asset.update({
-      where: { id },
-      data: { status: AssetStatus.ACTIVE },
-    });
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.UPDATE_ASSET,
-        targetId: id,
-        details: JSON.stringify({
-          name: asset.name,
-          status: AssetStatus.ACTIVE,
-          restored: true,
-        }),
-      },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Asset" WHERE id = ${id} FOR UPDATE`;
+      const archived = await tx.asset.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          name: true,
+          status: true,
+          statusBeforeArchive: true,
+        },
+      });
+      if (!archived) throw new NotFoundException(`Asset ${id} not found`);
+      if (archived.status !== AssetStatus.ARCHIVED) {
+        throw new ConflictException('Asset is not archived.');
+      }
+      const status = getRestoreStatus(
+        archived.statusBeforeArchive,
+        AssetStatus.ARCHIVED,
+        AssetStatus.ACTIVE,
+      );
+      await tx.asset.update({
+        where: { id },
+        data: { status, statusBeforeArchive: null },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.RESTORE_ASSET,
+          targetId: id,
+          details: JSON.stringify({
+            name: archived.name,
+            status,
+            restored: true,
+          }),
+        },
+      });
     });
     return this.findOne(id);
   }

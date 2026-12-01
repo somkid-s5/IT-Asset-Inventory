@@ -1,9 +1,63 @@
-import { AuditAction, DatabaseStatus } from '@prisma/client';
+import { AuditAction, DatabaseStatus } from '../generated/prisma/client';
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { DatabasesService } from './databases.service';
+import { installPrismaTransactionTestSupport } from '../../test/prisma-transaction-test-support';
 
 describe('DatabasesService lifecycle and credential audit contract', () => {
+  it('preserves an unknown Database status across archive and restore', async () => {
+    const persistedDatabase = {
+      id: 'db-unknown',
+      name: 'Legacy Unknown Database',
+      host: 'db.internal',
+      status: null as DatabaseStatus | null,
+      statusBeforeArchive: null as DatabaseStatus | null,
+      statusWasUnknownBeforeArchive: false,
+    };
+    const auditCreate = jest.fn((args: { data: { action: string } }) =>
+      Promise.resolve(args),
+    );
+    const prisma = {
+      databaseInventory: {
+        findUnique: jest.fn(() => Promise.resolve({ ...persistedDatabase })),
+        update: jest.fn(
+          ({ data }: { data: Partial<typeof persistedDatabase> }) => {
+            Object.assign(persistedDatabase, data);
+            return Promise.resolve({ ...persistedDatabase });
+          },
+        ),
+      },
+      auditLog: { create: auditCreate },
+    } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
+    const service = new DatabasesService(prisma, {} as CredentialsService);
+    jest
+      .spyOn(service, 'findOne')
+      .mockImplementation(
+        () => Promise.resolve({ ...persistedDatabase }) as never,
+      );
+
+    await service.remove('db-unknown', 'user-1');
+    expect(persistedDatabase).toMatchObject({
+      status: DatabaseStatus.ARCHIVED,
+      statusBeforeArchive: null,
+      statusWasUnknownBeforeArchive: true,
+    });
+
+    const restored = await service.restore('db-unknown', 'user-1');
+
+    expect(persistedDatabase).toMatchObject({
+      status: null,
+      statusBeforeArchive: null,
+      statusWasUnknownBeforeArchive: false,
+    });
+    expect(restored).toMatchObject({ status: null });
+    expect(auditCreate.mock.calls.map(([args]) => args.data.action)).toEqual([
+      'ARCHIVE_DATABASE',
+      'RESTORE_DATABASE',
+    ]);
+  });
+
   it('archives and restores a Logical Database without deleting relation rows', async () => {
     const logicalUpdate = jest
       .fn()
@@ -22,12 +76,42 @@ describe('DatabasesService lifecycle and credential audit contract', () => {
       logicalDatabase: {
         findFirst: jest
           .fn()
-          .mockResolvedValue({ id: 'logical-1', name: 'billing' }),
+          .mockResolvedValueOnce({
+            id: 'logical-1',
+            name: 'billing',
+            status: DatabaseStatus.ACTIVE,
+          })
+          .mockResolvedValueOnce({
+            id: 'logical-1',
+            name: 'billing',
+            status: DatabaseStatus.ARCHIVED,
+            components: [],
+          }),
+        findUnique: jest
+          .fn()
+          .mockResolvedValueOnce({
+            id: 'logical-1',
+            name: 'billing',
+            status: DatabaseStatus.ACTIVE,
+          })
+          .mockResolvedValueOnce({
+            id: 'logical-1',
+            name: 'billing',
+            status: DatabaseStatus.ARCHIVED,
+          }),
         update: logicalUpdate,
         delete: logicalDelete,
       },
+      databaseInventory: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'db-1',
+          status: DatabaseStatus.ACTIVE,
+          environment: 'PROD',
+        }),
+      },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
     const service = new DatabasesService(prisma, {} as CredentialsService);
 
     await service.deleteLogicalDatabase('db-1', 'logical-1', 'user-1');

@@ -1,0 +1,110 @@
+services:
+  vcenter-uat-cert-init:
+    image: sysops-vcenter-uat-cert-init:local
+    build:
+      context: ./scripts/vcenter-uat-cert-init
+      dockerfile: Dockerfile
+    restart: "no"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ -s /certs/ca.crt ] && [ -s /certs/server.crt ] && [ -s /certs/server.key ] && \
+          openssl x509 -in /certs/server.crt -noout -checkhost vcenter-uat.test >/dev/null 2>&1; then
+          rm -f /certs/ca.key /certs/ca.srl /certs/server.csr /certs/server.ext
+          chown 1000:1000 /certs/server.key
+          chmod 644 /certs/ca.crt /certs/server.crt
+          chmod 640 /certs/server.key
+          echo 'UAT vCenter certificate already exists.'
+          exit 0
+        fi
+        trap 'rm -f /certs/ca.key /certs/ca.srl /certs/server.csr /certs/server.ext' EXIT HUP INT TERM
+        rm -f /certs/ca.crt /certs/server.crt /certs/server.key /certs/ca.key /certs/ca.srl /certs/server.csr /certs/server.ext
+        openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /certs/ca.key
+        openssl req -x509 -new -key /certs/ca.key -sha256 -days 365 \
+          -out /certs/ca.crt -subj '/CN=SysOps UAT Mock vCenter CA' \
+          -addext 'basicConstraints=critical,CA:TRUE' \
+          -addext 'keyUsage=critical,keyCertSign,cRLSign'
+        openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /certs/server.key
+        openssl req -new -key /certs/server.key -out /certs/server.csr \
+          -subj '/CN=vcenter-uat.test'
+        cat > /certs/server.ext <<'EOF'
+        basicConstraints=critical,CA:FALSE
+        keyUsage=critical,digitalSignature,keyEncipherment
+        extendedKeyUsage=serverAuth
+        subjectAltName=DNS:vcenter-uat.test
+        EOF
+        openssl x509 -req -in /certs/server.csr -CA /certs/ca.crt \
+          -CAkey /certs/ca.key -CAcreateserial -out /certs/server.crt \
+          -days 365 -sha256 -extfile /certs/server.ext
+        rm -f /certs/ca.key /certs/ca.srl /certs/server.csr /certs/server.ext
+        chown 1000:1000 /certs/server.key
+        chmod 644 /certs/ca.crt /certs/server.crt
+        chmod 640 /certs/server.key
+    volumes:
+      - ./.scratch/sysops-vcenter-uat/certs:/certs
+
+  vcenter-uat-mock:
+    build:
+      context: ./scripts/vcenter-uat-mock
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    expose:
+      - "8443"
+    environment:
+      VCENTER_UAT_USERNAME: ${VCENTER_UAT_USERNAME:?Set VCENTER_UAT_USERNAME in the local UAT env file}
+      VCENTER_UAT_PASSWORD: ${VCENTER_UAT_PASSWORD:?Set VCENTER_UAT_PASSWORD in the local UAT env file}
+      VCENTER_UAT_TLS_CERT_PATH: /run/vcenter-uat/server.crt
+      VCENTER_UAT_TLS_KEY_PATH: /run/vcenter-uat/server.key
+      VCENTER_UAT_STATE_PATH: /var/lib/vcenter-uat/state.json
+      VCENTER_UAT_REQUEST_LOG_PATH: /var/lib/vcenter-uat/requests.jsonl
+      VCENTER_UAT_API_PORT: "8443"
+      VCENTER_UAT_HEALTH_PORT: "9080"
+    volumes:
+      - ./.scratch/sysops-vcenter-uat/certs:/run/vcenter-uat:ro
+      - vcenter_mock_state:/var/lib/vcenter-uat
+    networks:
+      infrapilot_network:
+        aliases:
+          - vcenter-uat.test
+    healthcheck:
+      test: ["CMD", "node", "/app/server.mjs", "health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    depends_on:
+      vcenter-uat-cert-init:
+        condition: service_completed_successfully
+
+  backend:
+    environment:
+      COOKIE_SECURE: "true"
+      VCENTER_ALLOWED_HOSTS: "vcenter-uat.test"
+      VCENTER_MOCK_ENABLED: "false"
+      NODE_EXTRA_CA_CERTS: /run/vcenter-uat/ca.crt
+    volumes:
+      - ./.scratch/sysops-vcenter-uat/certs:/run/vcenter-uat:ro
+    depends_on:
+      vcenter-uat-mock:
+        condition: service_healthy
+
+  gateway:
+    ports: !override
+      - "127.0.0.1:${UAT_APP_PORT:-3080}:443"
+    environment:
+      APP_HOST: "localhost"
+      APP_BIND_ADDRESS: "127.0.0.1"
+    volumes:
+      - ./deploy/Caddyfile.vcenter-uat:/etc/caddy/Caddyfile:ro
+
+  acceptance-tool:
+    environment:
+      UAT_API_BASE_URL: http://backend:3001
+      UAT_VCENTER_ENDPOINT: https://vcenter-uat.test:8443
+      UAT_VCENTER_USERNAME: ${VCENTER_UAT_USERNAME:?Set VCENTER_UAT_USERNAME in the local UAT env file}
+      UAT_VCENTER_PASSWORD: ${VCENTER_UAT_PASSWORD:?Set VCENTER_UAT_PASSWORD in the local UAT env file}
+      BOOTSTRAP_SECRET: ${BOOTSTRAP_SECRET:?Set BOOTSTRAP_SECRET in the local UAT env file}
+
+volumes:
+  vcenter_mock_state:

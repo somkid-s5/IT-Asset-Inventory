@@ -8,12 +8,28 @@ import {
   getInventoryPageCount,
   getInventoryPaginationSummary,
 } from "./inventory-presentation";
+import * as inventoryPresentation from "./inventory-presentation";
 
 test("formatMissingValue keeps the three semantic missing states canonical", () => {
   assert.equal(formatMissingValue(undefined), "Unknown");
   assert.equal(formatMissingValue("", "not-applicable"), "Not applicable");
   assert.equal(formatMissingValue(null, "needs-context"), "Needs context");
   assert.equal(formatMissingValue(0), "0");
+});
+
+test("database status presentation never converts an unknown status to Active", () => {
+  const presentation = inventoryPresentation as unknown as {
+    getDatabaseStatusLabel?: (status: string | null | undefined) => string;
+  };
+  const label = (status: string | null | undefined) =>
+    typeof presentation.getDatabaseStatusLabel === "function"
+      ? presentation.getDatabaseStatusLabel(status)
+      : null;
+
+  assert.equal(label(null), "Unknown");
+  assert.equal(label(undefined), "Unknown");
+  assert.equal(label("ACTIVE"), "ACTIVE");
+  assert.equal(label("ARCHIVED"), "ARCHIVED");
 });
 
 test("formatDateTime returns deterministic date/time output and preserves invalid values as Unknown", () => {

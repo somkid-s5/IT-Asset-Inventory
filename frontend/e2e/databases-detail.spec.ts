@@ -50,7 +50,11 @@ test.describe('Database Detail View Specs', () => {
     await expect(page.getByRole('heading', { name: dbUniqueName })).toBeVisible();
     await expect(page.getByText('Connection Information')).toBeVisible();
     await expect(page.getByText('Accounts & Credentials')).toBeVisible();
-    await expect(page.getByText('detail_user')).toBeVisible();
+    const accountRow = page.getByRole('row').filter({ hasText: 'detail_user' });
+    await expect(accountRow).toBeVisible();
+    await expect(
+      accountRow.getByRole('button', { name: 'Reveal password for detail_user' }),
+    ).toBeVisible();
     await expect(page.getByText('detail-db-host.local')).toBeVisible();
 
     // Clean up: navigate back and archive the database

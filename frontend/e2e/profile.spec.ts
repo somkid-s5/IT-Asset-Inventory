@@ -86,14 +86,13 @@ test.describe('Profile & Security', () => {
     await page.getByLabel('Confirm New Password').fill('Short');
     await page.getByRole('button', { name: 'Update Password' }).click();
 
-    // Policy violation check in container
-    const notifications = page.getByLabel('Notifications alt+T');
-    await expect(notifications).toContainText('Password must be at least 8 characters');
+    const passwordError = page.getByRole('main').getByRole('alert');
+    await expect(passwordError).toContainText('Password must be at least 8 characters');
 
     // Confirm passwords match check
     await page.getByLabel(/^New Password/).fill('AssetOpsNewPass2026!!!');
     await page.getByLabel('Confirm New Password').fill('Mismatch123!');
     await page.getByRole('button', { name: 'Update Password' }).click();
-    await expect(notifications).toContainText('New passwords do not match');
+    await expect(passwordError).toContainText('New passwords do not match');
   });
 });

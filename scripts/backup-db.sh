@@ -1,23 +1,35 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -Eeuo pipefail
 
-# Configuration
-BACKUP_DIR="./backups"
-TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
-CONTAINER_NAME="infrapilot_db"
-DB_NAME="${POSTGRES_DB:-infrapilot_db}"
-DB_USER="${POSTGRES_USER:-infrapilot}"
+BACKUP_DIR="${BACKUP_DIR:-./backups}"
+POSTGRES_SERVICE="${POSTGRES_SERVICE:-postgres}"
+RETENTION_DAYS="${RETENTION_DAYS:-7}"
+TIMESTAMP="$(date -u +"%Y%m%d_%H%M%S")"
+TEMP_FILE=""
 
-# Create backup directory if it doesn't exist
-mkdir -p $BACKUP_DIR
+cleanup() {
+  if [[ -n "$TEMP_FILE" && -f "$TEMP_FILE" ]]; then
+    rm -f -- "$TEMP_FILE"
+  fi
+}
+trap cleanup EXIT
 
-# Run pg_dump in the container
-echo "Creating backup for $DB_NAME..."
-docker exec -t $CONTAINER_NAME pg_dump -U $DB_USER $DB_NAME > $BACKUP_DIR/backup_$TIMESTAMP.sql
+mkdir -p -- "$BACKUP_DIR"
+TEMP_FILE="$(mktemp "$BACKUP_DIR/.backup_${TIMESTAMP}.XXXXXX.part")"
+OUTPUT_BASENAME="${TEMP_FILE##*/}"
+OUTPUT_BASENAME="${OUTPUT_BASENAME#.}"
+OUTPUT_BASENAME="${OUTPUT_BASENAME%.part}.dump"
+OUTPUT="$BACKUP_DIR/$OUTPUT_BASENAME"
 
-# Compress the backup
-gzip $BACKUP_DIR/backup_$TIMESTAMP.sql
+echo "Creating PostgreSQL backup through Compose service '$POSTGRES_SERVICE'..."
+docker compose exec -T "$POSTGRES_SERVICE" sh -ec \
+  'pg_dump --format=custom --no-owner --no-privileges -U "$POSTGRES_USER" "$POSTGRES_DB"' \
+  > "$TEMP_FILE"
+# Decode the archive into the container's null device before publishing it. --list
+# checks only the table of contents and can miss corrupt compressed data blocks.
+docker compose exec -T "$POSTGRES_SERVICE" pg_restore --exit-on-error --file=/dev/null < "$TEMP_FILE"
+mv -f -- "$TEMP_FILE" "$OUTPUT"
+TEMP_FILE=""
 
-# Keep only the last 7 days of backups
-find $BACKUP_DIR -name "*.sql.gz" -type f -mtime +7 -delete
-
-echo "Backup completed: $BACKUP_DIR/backup_$TIMESTAMP.sql.gz"
+find "$BACKUP_DIR" -type f -name 'backup_*.dump' -mtime "+$RETENTION_DAYS" -delete
+echo "Backup completed and fully decoded: $OUTPUT"

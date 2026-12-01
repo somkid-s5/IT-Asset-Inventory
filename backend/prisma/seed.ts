@@ -6,11 +6,12 @@ import {
   ApplicationEnvironmentName,
   DatabaseAccountScope,
   DatabaseStatus,
-} from '@prisma/client';
+} from '../src/generated/prisma/client';
+import { createPrismaAdapter } from '../src/prisma/prisma-adapter';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 
-const prisma = new PrismaClient();
+const prisma = new PrismaClient({ adapter: createPrismaAdapter() });
 
 function encryptPasswordForSeed(password: string, hexKey: string): string {
   const iv = crypto.randomBytes(16);

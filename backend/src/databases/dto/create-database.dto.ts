@@ -9,7 +9,7 @@ import {
   IsString,
   ValidateNested,
 } from 'class-validator';
-import { DatabaseAccountScope, DatabaseStatus } from '@prisma/client';
+import { DatabaseAccountScope, DatabaseStatus } from '../../generated/prisma/client';
 
 class DatabaseAccountDto {
   @IsOptional()

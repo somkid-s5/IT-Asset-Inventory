@@ -417,7 +417,7 @@ export function VmFormDialog({
                 </p>
               </div>
               <span className="rounded-full border border-border bg-background px-2.5 py-0.5 text-[11px] text-muted-foreground">
-                vCenter Source · Auto-Sync
+                vCenter source data
               </span>
             </div>
 

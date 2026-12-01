@@ -10,7 +10,8 @@ import {
   VmLifecycleState,
   VmPowerState,
   VmSourceStatus,
-} from '@prisma/client';
+} from '../src/generated/prisma/client';
+import { createPrismaAdapter } from '../src/prisma/prisma-adapter';
 
 export const DENSE_FIXTURE_COUNTS = {
   assets: 225,
@@ -239,6 +240,7 @@ async function generateDenseFixture(prisma: PrismaClient) {
           version: '16',
           environment: 'TEST',
           host: `t16-db-${index.toString().padStart(4, '0')}.acceptance.invalid`,
+          hostAssetId: index <= 30 ? stableId('t16-asset', 1) : null,
           ipAddress: `198.18.0.${(index % 254) + 1}`,
           port: '5432',
           serviceName: `t16_dense_${index.toString().padStart(4, '0')}`,
@@ -344,6 +346,17 @@ async function generateDenseFixture(prisma: PrismaClient) {
     ),
   });
 
+  await prisma.databaseInventory.updateMany({
+    where: {
+      name: {
+        in: Array.from({ length: 30 }, (_, offset) =>
+          denseDatabaseName(offset + 31),
+        ),
+      },
+    },
+    data: { hostVmId: stableId('t16-inventory', 1) },
+  });
+
   await prisma.auditLog.createMany({
     data: Array.from(
       { length: DENSE_FIXTURE_COUNTS.auditLogs },
@@ -376,6 +389,8 @@ async function generateDenseFixture(prisma: PrismaClient) {
         search: denseDiscoveryName(1001),
       },
       audit: { id: stableId('t16-audit', 1), search: denseAuditDetails(1) },
+      hostedAssetDatabases: 30,
+      hostedVmDatabases: 30,
     },
   };
 }
@@ -384,7 +399,7 @@ async function run(argv: string[]): Promise<number> {
   const options = parseDenseFixtureArgs(argv);
   const target = validateDenseDatabaseUrl(options.databaseUrl);
   process.env.DATABASE_URL = options.databaseUrl;
-  const prisma = new PrismaClient();
+  const prisma = new PrismaClient({ adapter: createPrismaAdapter() });
 
   try {
     const fixture = await generateDenseFixture(prisma);

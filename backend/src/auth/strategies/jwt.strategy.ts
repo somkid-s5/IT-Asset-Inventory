@@ -3,6 +3,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
+import { createHash } from 'node:crypto';
 
 function extractJwtFromCookie(req: unknown) {
   if (req && typeof req === 'object' && 'cookies' in req) {
@@ -41,7 +42,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
   async validate(
     req: any,
-    payload: { sub: string; username: string; role: string },
+    payload: { sub: string; username: string; role: string; sv?: number },
   ) {
     const token = ExtractJwt.fromExtractors([
       extractJwtFromCookie,
@@ -49,8 +50,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     ])(req);
 
     if (token) {
+      const tokenHash = createHash('sha256').update(token).digest('hex');
       const isBlocked = await this.prisma.tokenBlocklist.findUnique({
-        where: { token },
+        where: { tokenHash },
       });
       if (isBlocked) {
         throw new UnauthorizedException('Token is revoked');
@@ -61,7 +63,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       where: { id: payload.sub },
     });
 
-    if (!user || user.deletedAt) {
+    if (
+      !user ||
+      user.deletedAt ||
+      payload.sv === undefined ||
+      payload.sv !== user.sessionVersion
+    ) {
       throw new UnauthorizedException('User not found or deactivated');
     }
 

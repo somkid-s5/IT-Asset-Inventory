@@ -4,10 +4,11 @@ import {
   AuditAction,
   VmSourceStatus,
   type VmVCenterSource,
-} from '@prisma/client';
+} from '../generated/prisma/client';
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { VmService } from './vm.service';
+import { installPrismaTransactionTestSupport } from '../../test/prisma-transaction-test-support';
 
 const source: VmVCenterSource = {
   id: 'source-1',
@@ -18,11 +19,17 @@ const source: VmVCenterSource = {
   encryptedPassword: 'encrypted-secret',
   syncInterval: 15,
   status: VmSourceStatus.HEALTHY,
+  syncGeneration: 0,
+  lastSyncError: null,
   lastSyncAt: new Date('2026-09-08T00:00:00Z'),
   notes: 'Production source',
   createdByUserId: 'admin-1',
   createdAt: new Date('2026-09-01T00:00:00Z'),
   updatedAt: new Date('2026-09-08T00:00:00Z'),
+};
+const sourceWithCounts = {
+  ...source,
+  _count: { discoveries: 3, inventories: 5 },
 };
 
 function createHarness() {
@@ -30,13 +37,16 @@ function createHarness() {
     vmVCenterSource: {
       findUnique: jest.fn(),
       findMany: jest.fn(),
+      findUniqueOrThrow: jest.fn().mockResolvedValue(sourceWithCounts),
       create: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     auditLog: {
       create: jest.fn(),
     },
   } as unknown as PrismaService;
+  installPrismaTransactionTestSupport(prisma);
   const credentials = {
     encrypt: jest.fn((value: string) => `encrypted:${value}`),
     decrypt: jest.fn(() => 'existing-password'),
@@ -66,12 +76,12 @@ describe('vCenter source edit and audit contract', () => {
   it('projects credential availability without returning a password or encrypted secret', async () => {
     const { prisma, service } = createHarness();
     (prisma.vmVCenterSource.findMany as jest.Mock).mockResolvedValue([
-      { ...source, discoveries: [] },
+      sourceWithCounts,
     ]);
 
     const [result] = await service.findSources();
 
-    expect(result).toMatchObject({ hasCredential: true });
+    expect(result).toMatchObject({ hasCredential: true, vmCount: 8 });
     expect(result).not.toHaveProperty('password');
     expect(result).not.toHaveProperty('encryptedPassword');
   });
@@ -87,11 +97,10 @@ describe('vCenter source edit and audit contract', () => {
       'getVcenterVersion' as never,
     );
     (prisma.vmVCenterSource.findUnique as jest.Mock).mockResolvedValue(source);
-    (prisma.vmVCenterSource.update as jest.Mock).mockResolvedValue({
-      ...source,
+    (prisma.vmVCenterSource.findUniqueOrThrow as jest.Mock).mockResolvedValue({
+      ...sourceWithCounts,
       name: 'renamed-vcenter',
       notes: 'Updated operational notes',
-      discoveries: [],
     });
 
     await service.updateSource(
@@ -108,8 +117,9 @@ describe('vCenter source edit and audit contract', () => {
     expect(authenticate).not.toHaveBeenCalled();
     expect(getVersion).not.toHaveBeenCalled();
     expect(credentials.decrypt).not.toHaveBeenCalled();
-    expect(prisma.vmVCenterSource.update).toHaveBeenCalledWith(
+    expect(prisma.vmVCenterSource.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
+        where: { id: source.id, status: { not: VmSourceStatus.ARCHIVED } },
         data: expect.objectContaining({
           name: 'renamed-vcenter',
           syncInterval: 30,
@@ -124,14 +134,45 @@ describe('vCenter source edit and audit contract', () => {
     );
   });
 
+  it('keeps a legacy sync interval when a metadata update omits it', async () => {
+    const { prisma, service } = createHarness();
+    (prisma.vmVCenterSource.findUnique as jest.Mock).mockResolvedValue(source);
+    (prisma.vmVCenterSource.findUniqueOrThrow as jest.Mock).mockResolvedValue(
+      sourceWithCounts,
+    );
+
+    await service.updateSource(
+      source.id,
+      {
+        name: source.name,
+        endpoint: source.endpoint,
+        notes: 'Manual sync only',
+      },
+      'admin-1',
+    );
+
+    expect(prisma.vmVCenterSource.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ notes: 'Manual sync only' }),
+      }),
+    );
+    const updateCalls = (
+      prisma.vmVCenterSource.updateMany as jest.Mock<
+        Promise<unknown>,
+        [{ data: Record<string, unknown> }]
+      >
+    ).mock.calls;
+    const update = updateCalls[0]?.[0];
+    expect(update?.data).not.toHaveProperty('syncInterval');
+  });
+
   it('requires a successful connection test when endpoint or credentials change and preserves blank password', async () => {
     const { prisma, credentials, service } = createHarness();
     stubConnection(service);
     (prisma.vmVCenterSource.findUnique as jest.Mock).mockResolvedValue(source);
-    (prisma.vmVCenterSource.update as jest.Mock).mockResolvedValue({
-      ...source,
+    (prisma.vmVCenterSource.findUniqueOrThrow as jest.Mock).mockResolvedValue({
+      ...sourceWithCounts,
       endpoint: 'https://vcenter-new.example.local',
-      discoveries: [],
     });
 
     await service.updateSource(
@@ -154,7 +195,7 @@ describe('vCenter source edit and audit contract', () => {
       'existing-password',
     );
     expect(credentials.decrypt).toHaveBeenCalledWith(source.encryptedPassword);
-    expect(prisma.vmVCenterSource.update).toHaveBeenCalledWith(
+    expect(prisma.vmVCenterSource.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.not.objectContaining({
           encryptedPassword: expect.anything(),
@@ -169,9 +210,8 @@ describe('vCenter source edit and audit contract', () => {
     (
       createHarnessResult.prisma.vmVCenterSource.create as jest.Mock
     ).mockResolvedValue({
-      ...source,
+      ...sourceWithCounts,
       id: 'source-created',
-      discoveries: [],
     });
 
     await createHarnessResult.service.createSource(
@@ -180,9 +220,13 @@ describe('vCenter source edit and audit contract', () => {
         endpoint: source.endpoint,
         username: source.username ?? undefined,
         password: 'new-password',
-        syncInterval: '15 min',
       },
       'admin-1',
+    );
+    expect(createHarnessResult.prisma.vmVCenterSource.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ syncInterval: 15 }),
+      }),
     );
     expect(createHarnessResult.prisma.auditLog.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -204,7 +248,7 @@ describe('vCenter source edit and audit contract', () => {
     const restoreHarness = createHarness();
     (
       restoreHarness.prisma.vmVCenterSource.findUnique as jest.Mock
-    ).mockResolvedValue(source);
+    ).mockResolvedValue({ ...source, status: VmSourceStatus.ARCHIVED });
     await restoreHarness.service.restoreSource(source.id, 'admin-1');
     expect(restoreHarness.prisma.auditLog.create).toHaveBeenCalledWith(
       expect.objectContaining({

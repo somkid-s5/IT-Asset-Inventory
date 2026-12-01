@@ -87,7 +87,7 @@ const getCategoryDescription = (name: string) => {
 };
 
 export default function DocsPage() {
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: "/dashboard/docs" });
   const router = useRouter();
   const { user } = useAuth();
   const queryClient = useQueryClient();

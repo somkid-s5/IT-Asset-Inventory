@@ -1,6 +1,7 @@
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AssetsService } from './assets.service';
+import { installPrismaTransactionTestSupport } from '../../test/prisma-transaction-test-support';
 
 type LinkRow = { ipAllocationId: string; credentialId: string };
 type LinkCreateArgs = { data: LinkRow[]; skipDuplicates: boolean };
@@ -25,6 +26,8 @@ describe('AssetsService explicit Access Point credential links', () => {
     });
     const tx = {
       asset: { create: assetCreate },
+      credential: { create: jest.fn().mockResolvedValue({ id: 'cred-created' }) },
+      auditLog: { create: jest.fn().mockResolvedValue({}) },
       iPAllocation: { findMany: allocationFindMany },
       iPAllocationCredential: { createMany: linkCreateMany },
     };
@@ -35,6 +38,7 @@ describe('AssetsService explicit Access Point credential links', () => {
         Promise.resolve(callback(tx)),
       ),
     } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
     const service = new AssetsService(prisma, credentialsService);
     jest
       .spyOn(service, 'findOne')
@@ -128,6 +132,7 @@ describe('AssetsService explicit Access Point credential links', () => {
     });
     const tx = {
       asset: {
+        findUnique: jest.fn().mockResolvedValue({ id: 'asset-1', status: 'ACTIVE' }),
         update: jest.fn().mockResolvedValue({
           id: 'asset-1',
           name: 'server-1',
@@ -137,6 +142,7 @@ describe('AssetsService explicit Access Point credential links', () => {
       },
       iPAllocationCredential: { createMany: linkCreateMany },
       iPAllocation: { findMany: jest.fn() },
+      auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
     const prisma = {
       credential: {
@@ -161,6 +167,7 @@ describe('AssetsService explicit Access Point credential links', () => {
         Promise.resolve(callback(tx)),
       ),
     } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
     const service = new AssetsService(prisma, credentialsService);
     jest
       .spyOn(service, 'findOne')

@@ -10,8 +10,8 @@ test.describe('Role-Based Access Control Spec - Editor Access', () => {
 
   test('Editor cannot access user management', async ({ page }) => {
     await page.goto('/dashboard/users');
-    // Exact redirect assertion to prevent false-positive matching of /dashboard/users
-    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByRole('heading', { name: 'Access Denied' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Add New User' })).toHaveCount(0);
   });
 });
 
@@ -28,8 +28,8 @@ test.describe('Role-Based Access Control Spec - Viewer Access', () => {
 
   test('Viewer cannot access user management', async ({ page }) => {
     await page.goto('/dashboard/users');
-    // Exact redirect assertion to prevent false-positive matching of /dashboard/users
-    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByRole('heading', { name: 'Access Denied' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Add New User' })).toHaveCount(0);
   });
 });
 
@@ -38,6 +38,8 @@ test.describe('Role-Based Access Control Spec - Unauthenticated Access', () => {
 
   test('Direct URL without authentication redirects to login', async ({ page }) => {
     await page.goto('/dashboard/assets');
-    await expect(page).toHaveURL(/\/login$/);
+    await expect(page).toHaveURL(
+      /\/login\?returnTo=%2Fdashboard%2Fassets$/,
+    );
   });
 });

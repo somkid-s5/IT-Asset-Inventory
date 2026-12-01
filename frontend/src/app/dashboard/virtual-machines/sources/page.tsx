@@ -35,15 +35,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import type { VmVCenterSource } from "@/lib/vm-inventory";
+import type { VmSourcePullResult } from "@/services/vm";
 import {
   archiveVmSource,
   createVmSource,
@@ -53,9 +47,10 @@ import {
   syncVmSource,
   testVmSourceConnection,
   updateVmSource,
+  getVmRequestErrorMessage,
 } from "@/services/vm";
 import { motion } from "framer-motion";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fadeInUp } from "@/lib/animations";
 import { EmptyState } from "@/components/EmptyState";
 import {
@@ -68,6 +63,7 @@ import {
   formatDateTime,
 } from "@/components/inventory";
 import { useInventoryQueryState } from "@/lib/inventory-query-state";
+import { SourceSyncResults } from "../source-sync-results";
 import {
   Table,
   TableBody,
@@ -92,26 +88,16 @@ const DEFAULT_SOURCE_FORM = {
   endpoint: "",
   username: "",
   password: "",
-  syncInterval: "15 min",
   notes: "",
 };
-const SYNC_INTERVAL_OPTIONS = [
-  "5 min",
-  "15 min",
-  "30 min",
-  "1 hour",
-  "6 hours",
-];
 
-const getIntervalString = (
-  minutes: number | string | null | undefined,
-): string => {
-  if (!minutes) return "15 min";
-  const mins = typeof minutes === "string" ? parseInt(minutes, 10) : minutes;
-  if (isNaN(mins)) return String(minutes);
-  if (mins === 60) return "1 hour";
-  if (mins === 360) return "6 hours";
-  return `${mins} min`;
+const EMPTY_OUTCOMES = {
+  new: 0,
+  changed: 0,
+  unchanged: 0,
+  missing: 0,
+  returned: 0,
+  incompleteDetails: 0,
 };
 
 function formatSourceTimestamp(value?: string | null) {
@@ -132,9 +118,10 @@ function isMockSource(source: VmVCenterSource) {
 export default function VmSourcesPage() {
   const router = useRouter();
   const { user } = useAuth();
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: "/dashboard/virtual-machines/sources" });
   const canManageSources = user?.role === "ADMIN" || user?.role === "EDITOR";
   const canRestoreSources = user?.role === "ADMIN";
+  const queryClient = useQueryClient();
 
   const sourcesQuery = useQuery({
     queryKey: ["vm-sources"],
@@ -143,6 +130,9 @@ export default function VmSourcesPage() {
     },
   });
   const sources = sourcesQuery.data ?? [];
+  const hasActiveSources = sources.some(
+    (source) => source.status.toUpperCase() !== "ARCHIVED",
+  );
   const isLoading = sourcesQuery.isLoading;
   const refetch = sourcesQuery.refetch;
 
@@ -159,6 +149,10 @@ export default function VmSourcesPage() {
   const [testingConnection, setTestingConnection] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
   const [syncingSourceIds, setSyncingSourceIds] = useState<string[]>([]);
+  const [syncResults, setSyncResults] = useState<VmSourcePullResult[] | null>(null);
+  const [syncResultsFallback, setSyncResultsFallback] = useState<string | undefined>();
+  const pullBusyRef = useRef(false);
+  const isAnyPullRunning = syncingAll || syncingSourceIds.length > 0;
   const [lastSuccessfulTestKey, setLastSuccessfulTestKey] = useState<
     string | null
   >(null);
@@ -191,7 +185,7 @@ export default function VmSourcesPage() {
     (source) => source.lastSyncAt && source.lastSyncAt !== "--",
   )?.lastSyncAt;
   const syncMeta = sources.length
-    ? `${sources.length} source${sources.length === 1 ? "" : "s"} configured · last sync ${formatSourceTimestamp(latestSync)}`
+    ? `Manual pull only · ${sources.length} source${sources.length === 1 ? "" : "s"} configured · last pulled ${formatSourceTimestamp(latestSync)}`
     : "No vCenter sources configured";
   const getConnectionTestKey = useCallback(
     (data: typeof DEFAULT_SOURCE_FORM) =>
@@ -252,7 +246,6 @@ export default function VmSourcesPage() {
       endpoint: source.endpoint,
       username: "",
       password: "",
-      syncInterval: getIntervalString(source.syncInterval),
       notes: source.notes ?? "",
     });
     setLastSuccessfulTestKey(null);
@@ -337,36 +330,80 @@ export default function VmSourcesPage() {
   }, [formData, getConnectionTestKey]);
 
   const handleSyncAll = useCallback(async () => {
+    if (pullBusyRef.current) return;
+    pullBusyRef.current = true;
+    setSyncResults(null);
+    setSyncResultsFallback(undefined);
     setSyncingAll(true);
     try {
       const result = await syncAllVmSources();
+      setSyncResults(result.sourceResults ?? []);
+      if (!result.sourceResults?.length) setSyncResultsFallback(result.message);
       result.success
         ? toast.success(result.message)
         : toast.error(result.message);
-      void refetch();
-    } catch {
-      toast.error("Sync failed");
+      await Promise.all([
+        refetch(),
+        queryClient.invalidateQueries({ queryKey: ["vm-data"] }),
+        queryClient.invalidateQueries({ queryKey: ["vm-inventory-detail"] }),
+      ]);
+    } catch (error) {
+      const message = getVmRequestErrorMessage(
+        error,
+        "Could not pull from active vCenter sources. Retry the pull.",
+      );
+      setSyncResults([]);
+      setSyncResultsFallback(message);
+      toast.error(message);
     } finally {
+      pullBusyRef.current = false;
       setSyncingAll(false);
     }
-  }, [refetch]);
+  }, [queryClient, refetch]);
 
   const handleSyncSource = useCallback(
     async (source: VmVCenterSource) => {
+      if (pullBusyRef.current) return;
+      pullBusyRef.current = true;
+      setSyncResults(null);
+      setSyncResultsFallback(undefined);
       setSyncingSourceIds((c) => [...c, source.id]);
       try {
         const result = await syncVmSource(source.id);
+        setSyncResults([{
+          sourceId: source.id,
+          sourceName: source.name,
+          success: result.success,
+          message: result.message,
+          outcomes: result.outcomes ?? EMPTY_OUTCOMES,
+        }]);
         result.success
           ? toast.success(result.message)
           : toast.error(result.message);
-        void refetch();
-      } catch {
-        toast.error(`Sync failed for ${source.name}`);
+        await Promise.all([
+          refetch(),
+          queryClient.invalidateQueries({ queryKey: ["vm-data"] }),
+          queryClient.invalidateQueries({ queryKey: ["vm-inventory-detail"] }),
+        ]);
+      } catch (error) {
+        const message = getVmRequestErrorMessage(
+          error,
+          `Could not pull from ${source.name}. Retry the pull.`,
+        );
+        setSyncResults([{
+          sourceId: source.id,
+          sourceName: source.name,
+          success: false,
+          message,
+          outcomes: EMPTY_OUTCOMES,
+        }]);
+        toast.error(message);
       } finally {
+        pullBusyRef.current = false;
         setSyncingSourceIds((c) => c.filter((id) => id !== source.id));
       }
     },
-    [refetch],
+    [queryClient, refetch],
   );
 
   const handleArchiveSource = useCallback(async () => {
@@ -447,15 +484,6 @@ export default function VmSourcesPage() {
         ),
       },
       {
-        accessorKey: "syncInterval",
-        header: "Sync Interval",
-        cell: ({ getValue }) => (
-          <span className="whitespace-nowrap text-xs text-muted-foreground">
-            Every {getIntervalString(getValue() as number)}
-          </span>
-        ),
-      },
-      {
         accessorKey: "status",
         header: "Status",
         cell: ({ row }) => {
@@ -499,7 +527,7 @@ export default function VmSourcesPage() {
                   ? [
                       {
                         label: "Sync",
-                        disabled: isSyncing,
+                        disabled: isAnyPullRunning,
                         icon: (
                           <RefreshCw
                             className={cn(isSyncing && "animate-spin")}
@@ -513,11 +541,11 @@ export default function VmSourcesPage() {
               lifecycle={{
                 status: isArchived ? "ARCHIVED" : "ACTIVE",
                 archive: {
-                  allowed: canManageSources && !isArchived && !isSyncing,
+                  allowed: canManageSources && !isArchived && !isAnyPullRunning,
                   onSelect: () => setDeleteTarget(source),
                 },
                 restore: {
-                  allowed: canRestoreSources && isArchived && !isSyncing,
+                  allowed: canRestoreSources && isArchived && !isAnyPullRunning,
                   onSelect: () => void handleRestoreSource(source),
                 },
               }}
@@ -529,6 +557,7 @@ export default function VmSourcesPage() {
     [
       syncingAll,
       syncingSourceIds,
+      isAnyPullRunning,
       handleSyncSource,
       openEditDialog,
       handleRestoreSource,
@@ -598,7 +627,7 @@ export default function VmSourcesPage() {
         description="Configure and monitor vCenter API connections"
         primaryAction={
           canManageSources ? (
-            <Button onClick={openAddDialog} disabled={syncingAll || isLoading}>
+            <Button onClick={openAddDialog} disabled={isAnyPullRunning || isLoading}>
               <Plus className="h-4 w-4" />
               Add vCenter
             </Button>
@@ -620,9 +649,9 @@ export default function VmSourcesPage() {
             }
             actions={
               canManageSources ? (
-                <Button size="sm" onClick={handleSyncAll} disabled={syncingAll || isLoading}>
+                <Button size="sm" onClick={handleSyncAll} disabled={isAnyPullRunning || isLoading || !hasActiveSources}>
                   <RefreshCw className={cn("h-4 w-4 mr-2", syncingAll && "animate-spin")} />
-                  {syncingAll ? "Syncing..." : "Sync All Sources"}
+                  {syncingAll ? "Pulling from active sources..." : "Pull from all active sources"}
                 </Button>
               ) : undefined
             }
@@ -660,6 +689,8 @@ export default function VmSourcesPage() {
           />
         }
       >
+      {syncResults !== null ? <SourceSyncResults results={syncResults} emptyMessage={syncResultsFallback} /> : null}
+
       <Card className="gap-0 overflow-hidden rounded-2xl border border-border/80 bg-card p-0 shadow-md">
         <div className="border-b border-border/70 bg-muted/30 p-3 sm:p-4">
           <div className="inline-flex w-fit items-center gap-2 rounded-lg border border-border/50 bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground">
@@ -731,7 +762,6 @@ export default function VmSourcesPage() {
                 <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border/60 pt-3 text-xs">
                   <div className="col-span-2"><dt className="text-muted-foreground">Endpoint</dt><dd className="mt-0.5 break-all font-mono text-foreground">{source.endpoint}</dd></div>
                   <div><dt className="text-muted-foreground">VMs discovered</dt><dd className="mt-0.5 font-medium text-foreground">{source.vmCount}</dd></div>
-                  <div><dt className="text-muted-foreground">Sync interval</dt><dd className="mt-0.5 font-medium text-foreground">Every {getIntervalString(source.syncInterval)}</dd></div>
                   <div className="col-span-2"><dt className="text-muted-foreground">Last sync</dt><dd className="mt-0.5 text-foreground">{formatSourceTimestamp(source.lastSyncAt)}</dd></div>
                   {source.lastSyncError ? <div className="col-span-2 rounded-lg border border-destructive/25 bg-destructive/5 p-2 text-destructive" role="status">Latest sync issue: {source.lastSyncError}</div> : null}
                 </dl>
@@ -752,7 +782,7 @@ export default function VmSourcesPage() {
             <DialogDescription>
               {editingSourceId
                 ? "Update source metadata without re-entering the saved credential, or test new connection values before saving."
-                : "Configure a new vCenter server connection for automated VM discovery."}
+                : "Connect a vCenter server, then manually pull its VM data when you are ready."}
             </DialogDescription>
           </DialogHeader>
           <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6">
@@ -793,26 +823,6 @@ export default function VmSourcesPage() {
                     {connectionTestError}
                   </p>
                 )}
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="vcenter-sync-interval" optional>Sync Interval</Label>
-                <Select
-                  value={formData.syncInterval}
-                  onValueChange={(val) =>
-                    setFormData((c) => ({ ...c, syncInterval: val }))
-                  }
-                >
-                  <SelectTrigger id="vcenter-sync-interval">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {SYNC_INTERVAL_OPTIONS.map((opt) => (
-                      <SelectItem key={opt} value={opt}>
-                        {opt}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="vcenter-source-username" {...(editingSourceId ? { optional: true } : { required: true })}>

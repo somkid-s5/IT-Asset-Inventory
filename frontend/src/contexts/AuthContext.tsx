@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useSyncExternalStore, useEffect } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import api from '@/services/api';
+import { getSafeReturnTo } from '@/lib/safe-return-to';
 
 interface User {
     id: string;
@@ -17,7 +18,7 @@ interface User {
 interface AuthContextType {
     user: User | null;
     loading: boolean;
-    login: (userData: User) => void;
+    login: (userData: User, returnTo?: string | null) => void;
     updateUser: (userData: User) => void;
     logout: () => Promise<void>;
 }
@@ -148,7 +149,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         }
     }, [user, pathname, router]);
 
-    const login = (userData: User) => {
+    const login = (userData: User, returnTo?: string | null) => {
         // Token is stored in HttpOnly cookie on backend
         // Only store user data in localStorage for display purposes
         localStorage.setItem('user', JSON.stringify(userData));
@@ -156,7 +157,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         if (userData.mustChangePassword) {
             router.push('/dashboard/profile?forceChangePassword=true');
         } else {
-            router.push('/dashboard');
+            router.push(getSafeReturnTo(returnTo, window.location.origin));
         }
     };
 

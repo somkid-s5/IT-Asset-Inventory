@@ -1,4 +1,4 @@
-import { AssetStatus, AssetType } from '@prisma/client';
+import { AssetStatus, AssetType } from '../../generated/prisma/client';
 import {
   IsArray,
   IsIP,

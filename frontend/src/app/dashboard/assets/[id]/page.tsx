@@ -1929,10 +1929,10 @@ function AssetChangelogSection({ assetId }: { assetId: string }) {
 
 // ─── Main Page ─────────────────────────────────────────────────────────────
 export default function AssetDetailsPage() {
-  const params = useParams();
+  const params = useParams<{ id: string }>();
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: `/dashboard/assets/${params.id}` });
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const [revealed, setRevealed] = useState<Set<string>>(new Set());

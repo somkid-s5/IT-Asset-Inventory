@@ -1,5 +1,6 @@
 import { PrismaService } from '../prisma/prisma.service';
 import { KnowledgeBaseService } from './knowledge-base.service';
+import { installPrismaTransactionTestSupport } from '../../test/prisma-transaction-test-support';
 
 const documentWithLinks = {
   id: 'document-1',
@@ -36,10 +37,16 @@ describe('KnowledgeBaseService document inventory links', () => {
   it('creates all canonical inventory link sets without accepting secret fields', async () => {
     const create = jest.fn().mockResolvedValue(documentWithLinks);
     const auditCreate = jest.fn().mockResolvedValue({});
-    const service = new KnowledgeBaseService({
+    const prisma = {
       knowledgeDocument: { create },
       auditLog: { create: auditCreate },
-    } as unknown as PrismaService);
+      application: { findMany: jest.fn().mockResolvedValue([{ id: 'application-1' }]) },
+      asset: { findMany: jest.fn().mockResolvedValue([{ id: 'asset-201' }]) },
+      vmInventory: { findMany: jest.fn().mockResolvedValue([{ id: 'vm-1001' }]) },
+      databaseInventory: { findMany: jest.fn().mockResolvedValue([{ id: 'database-201' }]) },
+    } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
+    const service = new KnowledgeBaseService(prisma);
 
     const result = await service.createDocument({
       title: documentWithLinks.title,
@@ -80,25 +87,31 @@ describe('KnowledgeBaseService document inventory links', () => {
     const update = jest.fn().mockResolvedValue(documentWithLinks);
     const auditCreate = jest.fn().mockResolvedValue({});
     const tx = {
-      knowledgeDocumentApplication: { deleteMany },
-      knowledgeDocumentAsset: { deleteMany },
-      knowledgeDocumentVm: { deleteMany },
-      knowledgeDocumentDatabase: { deleteMany },
+      knowledgeDocumentApplication: { findMany: jest.fn().mockResolvedValue([]), deleteMany },
+      knowledgeDocumentAsset: { findMany: jest.fn().mockResolvedValue([]), deleteMany },
+      knowledgeDocumentVm: { findMany: jest.fn().mockResolvedValue([]), deleteMany },
+      knowledgeDocumentDatabase: { findMany: jest.fn().mockResolvedValue([]), deleteMany },
       knowledgeDocument: { update },
+      application: { findMany: jest.fn().mockResolvedValue([{ id: 'application-1', status: 'ACTIVE' }]) },
+      asset: { findMany: jest.fn().mockResolvedValue([{ id: 'asset-201', status: 'ACTIVE' }]) },
+      vmInventory: { findMany: jest.fn().mockResolvedValue([{ id: 'vm-1001', lifecycleState: 'ACTIVE' }]) },
+      databaseInventory: { findMany: jest.fn().mockResolvedValue([{ id: 'database-201', status: 'ACTIVE' }]) },
+      auditLog: { create: auditCreate },
     };
-    const service = new KnowledgeBaseService({
+    const prisma = {
       $transaction: jest.fn((callback: (transaction: typeof tx) => unknown) =>
         callback(tx),
       ),
-      auditLog: { create: auditCreate },
-    } as unknown as PrismaService);
+    } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
+    const service = new KnowledgeBaseService(prisma);
 
     const result = await service.updateDocument(
       'document-1',
       {
         title: documentWithLinks.title,
         content: documentWithLinks.content,
-        categoryId: documentWithLinks.categoryId,
+        category: { connect: { id: documentWithLinks.categoryId } },
         applicationIds: ['application-1'],
         assetIds: ['asset-201'],
         vmIds: ['vm-1001'],

@@ -2,6 +2,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Param,
   Post,
   Request,
@@ -12,10 +13,10 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
-import { Role } from '@prisma/client';
+import { Role } from '../generated/prisma/client';
 import type { Response } from 'express';
-import * as path from 'path';
 import * as fs from 'fs';
+import * as path from 'path';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/roles.decorator';
@@ -44,8 +45,14 @@ export class AssetAttachmentsController {
     @Param('assetId') assetId: string,
     @UploadedFile() file: Express.Multer.File,
     @Request() req: AuthRequest,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.attachmentsService.saveAttachment(assetId, file, req.user.id);
+    return this.attachmentsService.saveAttachment(
+      assetId,
+      file,
+      req.user.id,
+      idempotencyKey,
+    );
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -81,8 +88,10 @@ export class AssetAttachmentsController {
       assetId,
       attachmentId,
     );
-    const filePath = path.join(process.cwd(), attachment.storedPath);
-    if (!fs.existsSync(filePath)) {
+    const filePath = await this.attachmentsService.getDownloadPath(
+      attachment.storedPath,
+    );
+    if (!filePath || !fs.existsSync(filePath)) {
       res.status(404).json({ message: 'File not found on disk' });
       return;
     }

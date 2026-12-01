@@ -42,19 +42,25 @@ test.describe("V1.1 shared query state", () => {
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify([
-          {
-            id: "retryable-application",
-            name: "Retryable ERP",
-            description: "A browser-test record",
-            technicalOwner: "Platform",
-            businessUnit: "Operations",
-            status: "ACTIVE",
-            access: [],
-            environments: [],
-            completeness: { complete: true, completeness: 100 },
-          },
-        ]),
+        body: JSON.stringify({
+          data: [
+            {
+              id: "retryable-application",
+              name: "Retryable ERP",
+              description: "A browser-test record",
+              technicalOwner: "Platform",
+              businessUnit: "Operations",
+              status: "ACTIVE",
+              access: [],
+              environments: [],
+              completeness: { complete: true, completeness: 100 },
+            },
+          ],
+          total: 1,
+          page: 1,
+          limit: 10,
+          totalPages: 1,
+        }),
       });
     });
 
@@ -68,7 +74,7 @@ test.describe("V1.1 shared query state", () => {
     allowRetry = true;
     await page.getByRole("button", { name: "Retry" }).click();
 
-    await expect(page.getByRole("table")).toContainText("Retryable ERP");
+    await expect(page.getByRole("link", { name: "Retryable ERP", exact: true })).toBeVisible();
     await expect(errorAlert).toHaveCount(0);
   });
 });

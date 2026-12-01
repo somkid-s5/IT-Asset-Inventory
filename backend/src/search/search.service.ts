@@ -4,7 +4,7 @@ import {
   AssetStatus,
   DatabaseStatus,
   Prisma,
-} from '@prisma/client';
+} from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()

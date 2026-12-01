@@ -165,7 +165,7 @@ function getAssetIcon(type: AssetType) {
 
 export default function AssetsPage() {
   const { user } = useAuth();
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: "/dashboard/assets" });
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();

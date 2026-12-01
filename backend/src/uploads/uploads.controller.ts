@@ -9,31 +9,50 @@ import {
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import * as express from 'express';
-import { join } from 'path';
-import * as fs from 'fs';
+import { isAbsolute, relative, resolve } from 'path';
+import { promises as fs } from 'fs';
 
 @UseGuards(JwtAuthGuard)
 @Controller('uploads')
 export class UploadsController {
   @Get('*')
-  serveFile(@Param('0') filepath: string, @Res() res: express.Response) {
+  async serveFile(@Param('0') filepath: string, @Res() res: express.Response) {
     if (!filepath) {
       throw new BadRequestException('Filepath is required');
     }
 
-    // Resolve absolute path and prevent directory traversal
-    const uploadsDir = join(process.cwd(), 'uploads');
-    const safePath = join(uploadsDir, filepath);
-
-    if (!safePath.startsWith(uploadsDir)) {
+    const uploadsPath = resolve(process.cwd(), 'uploads');
+    const requestedPath = resolve(uploadsPath, filepath);
+    const requestedRelative = relative(uploadsPath, requestedPath);
+    if (
+      requestedRelative === '..' ||
+      requestedRelative.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) ||
+      isAbsolute(requestedRelative)
+    ) {
       throw new BadRequestException('Invalid path access');
     }
 
-    if (!fs.existsSync(safePath)) {
+    let uploadsDir: string;
+    let safePath: string;
+    try {
+      [uploadsDir, safePath] = await Promise.all([
+        fs.realpath(uploadsPath),
+        fs.realpath(requestedPath),
+      ]);
+    } catch {
       throw new NotFoundException('File not found');
     }
 
-    const stat = fs.statSync(safePath);
+    const realRelative = relative(uploadsDir, safePath);
+    if (
+      realRelative === '..' ||
+      realRelative.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) ||
+      isAbsolute(realRelative)
+    ) {
+      throw new BadRequestException('Invalid path access');
+    }
+
+    const stat = await fs.stat(safePath);
     if (stat.isDirectory()) {
       throw new BadRequestException('Requested path is a directory');
     }

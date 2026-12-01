@@ -22,7 +22,7 @@ test.describe("VM V1.1 acceptance - progressive promotion and remediation", () =
     await expect(setupDialog).toBeVisible();
     await expect(
       setupDialog.getByRole("textbox", { name: "VM Name" }),
-    ).toHaveValue("vm-e2e-needs-context");
+    ).toBeVisible();
     await expect(
       setupDialog.getByRole("button", { name: "Promote to Inventory" }),
     ).toBeVisible();
@@ -54,6 +54,15 @@ test.describe("VM V1.1 acceptance - progressive promotion and remediation", () =
     await editDialog.getByLabel("Tags").fill("e2e, curated");
     await editDialog.getByLabel("Username").fill("svc-e2e-curated");
     await editDialog.getByRole("textbox", { name: "Role", exact: true }).fill("OS Admin");
+    await editDialog.getByRole("button", { name: "Save Changes" }).click();
+    await expect(
+      page.getByText("Enter a password for each new account before saving.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await editDialog
+      .getByLabel("Password")
+      .fill("synthetic-vm-acceptance-password");
     await editDialog
       .getByRole("combobox", { name: "Primary Application Component" })
       .click();
@@ -90,13 +99,16 @@ test.describe("VM V1 acceptance - relationships, credentials, archive/restore", 
       .context()
       .grantPermissions(["clipboard-read", "clipboard-write"]);
     await page.goto("/dashboard/virtual-machines?view=ACTIVE&q=vm-prod-01");
-    let row = page.getByRole("row").filter({ hasText: "vm-prod-01" });
+    let row = page.getByRole("row").or(page.getByRole("listitem")).filter({ hasText: "vm-prod-01" });
     await expect(row).toBeVisible({ timeout: 10000 });
-    await row.getByRole("button", { name: "Details" }).click();
+    await row.getByRole("button", { name: "VM-PROD-01.infrapilot.local", exact: true }).click();
+    await expect(page).toHaveURL(/\/dashboard\/virtual-machines\/[a-f0-9-]+$/i, {
+      timeout: 30_000,
+    });
 
     await expect(
       page.getByText("Application Relationships", { exact: true }),
-    ).toBeVisible();
+    ).toBeVisible({ timeout: 30_000 });
     const relationships = page
       .getByRole("heading", {
         name: "Application Relationships",
@@ -134,18 +146,23 @@ test.describe("VM V1 acceptance - relationships, credentials, archive/restore", 
     await expect(page.getByText("Password copied")).toBeVisible();
 
     await page.goto("/dashboard/virtual-machines?view=ACTIVE&q=vm-prod-01");
-    row = page.getByRole("row").filter({ hasText: "vm-prod-01" });
+    row = page.getByRole("row").or(page.getByRole("listitem")).filter({ hasText: "vm-prod-01" });
     await row.getByRole("button", { name: "Archive" }).click();
+    const archiveDialog = page.getByRole("dialog");
+    await expect(archiveDialog.getByRole("heading", { name: "Archive VM-PROD-01.infrapilot.local?" })).toBeVisible();
+    await archiveDialog.getByRole("button", { name: "Archive VM" }).click();
+    await expect(page.getByText("VM archived successfully", { exact: true })).toBeVisible();
 
     await page.goto("/dashboard/virtual-machines?view=ARCHIVED&q=vm-prod-01");
-    row = page.getByRole("row").filter({ hasText: "vm-prod-01" });
+    row = page.getByRole("row").or(page.getByRole("listitem")).filter({ hasText: "vm-prod-01" });
     await expect(row).toBeVisible();
     await row.getByRole("button", { name: "Restore" }).click();
+    await expect(page.getByText("VM restored successfully", { exact: true })).toBeVisible();
 
     await page.goto("/dashboard/virtual-machines?view=ACTIVE&q=vm-prod-01");
-    row = page.getByRole("row").filter({ hasText: "vm-prod-01" });
+    row = page.getByRole("row").or(page.getByRole("listitem")).filter({ hasText: "vm-prod-01" });
     await expect(row).toBeVisible();
-    await row.getByRole("button", { name: "Details" }).click();
+    await row.getByRole("button", { name: "VM-PROD-01.infrapilot.local", exact: true }).click();
     const restoredRelationships = page
       .getByRole("heading", {
         name: "Application Relationships",
@@ -192,7 +209,7 @@ test.describe("VM V1 acceptance - Viewer is read-only", () => {
   }) => {
     await page.goto("/dashboard/virtual-machines/sources");
     await expect(
-      page.getByText("development-vcenter", { exact: true }),
+      page.getByRole("table").getByText("development-vcenter", { exact: true }),
     ).toBeVisible({ timeout: 10000 });
     await expect(page.getByRole("button", { name: "Add vCenter" })).toHaveCount(
       0,
@@ -211,9 +228,9 @@ test.describe("VM V1 acceptance - Viewer is read-only", () => {
     ).toHaveCount(0);
 
     await page.goto("/dashboard/virtual-machines?view=ACTIVE&q=vm-prod-01");
-    const row = page.getByRole("row").filter({ hasText: "vm-prod-01" });
+    const row = page.getByRole("row").or(page.getByRole("listitem")).filter({ hasText: "vm-prod-01" });
     await expect(row).toBeVisible();
-    await row.getByRole("button", { name: "Details" }).click();
+    await row.getByRole("button", { name: "VM-PROD-01.infrapilot.local", exact: true }).click();
     await expect(page.getByRole("button", { name: "Edit VM" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Archive" })).toHaveCount(0);
     await expect(

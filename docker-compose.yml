@@ -3,9 +3,9 @@ services:
     image: postgres:15-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in the production env file}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the production env file}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in the production env file}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -17,6 +17,38 @@ services:
     networks:
       - infrapilot_network
 
+  uploads-permissions:
+    image: postgres:15-alpine
+    user: "0:0"
+    restart: "no"
+    command:
+      - sh
+      - -ec
+      - chown -R 1000:1000 /uploads
+    volumes:
+      - backend_uploads:/uploads
+
+  acceptance-tool:
+    profiles: ["acceptance"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: builder
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?schema=public
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in the acceptance env file}
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:?Set CREDENTIAL_ENCRYPTION_KEY in the acceptance env file}
+      DEFAULT_ADMIN_PASSWORD: ${DEFAULT_ADMIN_PASSWORD:-}
+      DEFAULT_EDITOR_PASSWORD: ${DEFAULT_EDITOR_PASSWORD:-}
+      DEFAULT_VIEWER_PASSWORD: ${DEFAULT_VIEWER_PASSWORD:-}
+      NODE_ENV: development
+      ALLOW_DEVELOPMENT_SEED: "true"
+    networks:
+      - infrapilot_network
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   backend:
     build:
       context: ./backend
@@ -27,15 +59,15 @@ services:
       - "3001"
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?schema=public
-      JWT_SECRET: ${JWT_SECRET}
-      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY}
-      BOOTSTRAP_SECRET: ${BOOTSTRAP_SECRET}
-      FRONTEND_URL: ${FRONTEND_URL}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in the production env file}
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:?Set CREDENTIAL_ENCRYPTION_KEY in the production env file}
+      BOOTSTRAP_SECRET: ${BOOTSTRAP_SECRET:?Set BOOTSTRAP_SECRET in the production env file}
+      FRONTEND_URL: ${FRONTEND_URL:?Set FRONTEND_URL in the production env file}
       COOKIE_SECURE: "true"
       VCENTER_ALLOWED_HOSTS: ${VCENTER_ALLOWED_HOSTS}
       VCENTER_MOCK_ENABLED: "false"
       PORT: "3001"
-    command: sh -c "npx prisma migrate deploy && node dist/main"
+    command: sh -c "node scripts/preflight-migrate.cjs && npx prisma migrate deploy && exec node dist/main"
     volumes:
       - backend_uploads:/app/uploads
     healthcheck:
@@ -53,6 +85,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      uploads-permissions:
+        condition: service_completed_successfully
 
   frontend:
     build:
@@ -86,10 +120,11 @@ services:
     image: caddy:2-alpine
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
+      - "${APP_BIND_ADDRESS:?Set APP_BIND_ADDRESS to the approved internal interface}:80:80"
+      - "${APP_BIND_ADDRESS:?Set APP_BIND_ADDRESS to the approved internal interface}:443:443"
     environment:
-      APP_HOST: ${APP_HOST}
+      APP_HOST: ${APP_HOST:?Set APP_HOST to the internal address users will open}
+      APP_BIND_ADDRESS: ${APP_BIND_ADDRESS}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

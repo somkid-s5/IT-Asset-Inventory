@@ -2,12 +2,16 @@
   "name": "frontend",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=24.22.3 <25"
+  },
   "scripts": {
     "dev": "dotenv -e ../.env -- next dev --webpack",
     "build": "dotenv -e ../.env -- next build",
     "start": "dotenv -e ../.env -- next start",
-    "lint": "eslint",
-    "test:e2e": "dotenv -e ../.env -- playwright test"
+    "lint": "eslint src e2e",
+    "test:unit": "tsx --test src/lib/inventory-query-state.test.ts src/lib/inventory-presentation.test.ts src/lib/asset-presentation.test.ts src/lib/safe-return-to.test.ts src/lib/inventory-export-errors.test.ts src/components/inventory/InventoryPresentation.test.tsx",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@blocknote/core": "^0.50.0",
@@ -49,13 +53,14 @@
     "@playwright/test": "^1.61.1",
     "@tailwindcss/postcss": "^4",
     "@types/js-cookie": "^3.0.6",
-    "@types/node": "^20",
+    "@types/node": "^24.19.2",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "dotenv-cli": "^11.0.0",
     "eslint": "^9",
     "eslint-config-next": "16.1.6",
     "tailwindcss": "^4",
+    "tsx": "^4.20.6",
     "typescript": "^5"
   },
   "overrides": {
@@ -74,6 +79,13 @@
     "@tiptap/pm": "^3.31.3",
     "@tiptap/react": "^3.31.3",
     "postcss": "^8.5.10",
+    "postcss-selector-parser": "^6.1.5",
+    "minimatch": "11.0.1",
+    "cross-spawn": "^7.1.2",
     "sharp": "^0.35.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "unrs-resolver@1.11.1": true
   }
 }

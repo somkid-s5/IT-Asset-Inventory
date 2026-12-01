@@ -24,7 +24,7 @@ import { KnowledgeBaseService } from './knowledge-base.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/roles.decorator';
-import { Role } from '@prisma/client';
+import { Role } from '../generated/prisma/client';
 import { Public } from '../auth/public.decorator';
 import { UpdateKnowledgeBaseDto } from './dto/update-knowledge-base.dto';
 import { CreateKnowledgeBaseDto } from './dto/create-knowledge-base.dto';
@@ -165,14 +165,33 @@ export class KnowledgeBaseController {
   }
 
   @Get('categories/:id')
-  findCategory(@Param('id') id: string) {
-    return this.knowledgeBaseService.findCategory(id);
+  findCategory(
+    @Param('id') id: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('q') q?: string,
+    @Query('sortBy') sortBy?: string,
+  ) {
+    return this.knowledgeBaseService.findCategory(id, {
+      page: Number(page) || 1,
+      limit: Number(limit) || 20,
+      q,
+      sortBy,
+    });
   }
 
   // --- Documents ---
   @Get('documents')
-  findAllDocuments(@Query('categoryId') categoryId?: string) {
-    return this.knowledgeBaseService.findAllDocuments(categoryId);
+  findAllDocuments(
+    @Query('categoryId') categoryId?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.knowledgeBaseService.findAllDocuments(
+      categoryId,
+      Number(page) || 1,
+      Number(limit) || 50,
+    );
   }
 
   @Get('search/documents')

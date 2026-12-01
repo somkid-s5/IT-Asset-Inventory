@@ -57,7 +57,7 @@ export default function ArticleFormPage() {
   const searchParams = useSearchParams();
   const editId = searchParams?.get("edit");
   const categoryParam = searchParams?.get("categoryId") ?? "";
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: "/dashboard/docs/new" });
   const { user, loading: authLoading } = useAuth();
   const queryClient = useQueryClient();
   const canAuthor = user?.role === "ADMIN" || user?.role === "EDITOR";

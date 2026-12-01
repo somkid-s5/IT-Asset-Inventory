@@ -13,6 +13,7 @@ import { EmptyState } from "@/components/EmptyState";
 import { useAuth } from "@/contexts/AuthContext";
 import { AppWindow, Copy, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { PageBackLink } from "@/components/PageBackLink";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -96,7 +97,7 @@ export default function ApplicationDetailPage() {
     role: "",
   });
   const [revealed, setRevealed] = useState<Record<string, string>>({});
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: `/dashboard/applications/${params.id}` });
   const applicationQuery = useQuery({
     queryKey: ["application", params.id],
     queryFn: async () =>
@@ -367,14 +368,17 @@ export default function ApplicationDetailPage() {
   );
   if (detailState.state === "loading" || !data) {
     return (
-      <InventoryQueryStateView
-        state={detailState.state}
-        onRetry={() => void applicationQuery.refetch()}
-        hasStaleData={detailState.hasStaleData}
-        loadingLabel="Loading application details…"
-      >
-        <span />
-      </InventoryQueryStateView>
+      <div className="space-y-4">
+        <PageBackLink href="/dashboard/applications" label="Back to Applications" />
+        <InventoryQueryStateView
+          state={detailState.state}
+          onRetry={() => void applicationQuery.refetch()}
+          hasStaleData={detailState.hasStaleData}
+          loadingLabel="Loading application details…"
+        >
+          <span />
+        </InventoryQueryStateView>
+      </div>
     );
   }
   return (
@@ -384,6 +388,7 @@ export default function ApplicationDetailPage() {
       hasStaleData={detailState.hasStaleData}
     >
     <div className="space-y-6">
+      <PageBackLink href="/dashboard/applications" label="Back to Applications" />
       <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 w-full sm:flex-1">
           <h2 className="text-2xl font-semibold">Application overview</h2>

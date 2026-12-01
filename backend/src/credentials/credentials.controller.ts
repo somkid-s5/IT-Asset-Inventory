@@ -15,7 +15,7 @@ import { UpdateCredentialDto } from './dto/update-credential.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/roles.decorator';
-import { Role } from '@prisma/client';
+import { Role } from '../generated/prisma/client';
 
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('api/credentials')

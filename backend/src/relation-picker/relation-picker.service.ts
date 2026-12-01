@@ -5,7 +5,7 @@ import {
   DatabaseStatus,
   Prisma,
   VmLifecycleState,
-} from '@prisma/client';
+} from '../generated/prisma/client';
 import {
   RelationPickerLifecycleFilter,
   RelationPickerQueryDto,

@@ -1,4 +1,4 @@
-import { VmCriticality, VmLifecycleState } from '@prisma/client';
+import { VmCriticality, VmLifecycleState } from '../generated/prisma/client';
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { VmService } from './vm.service';

@@ -106,7 +106,7 @@ test.describe("Asset credential metadata preservation", () => {
 
       await page.goto(`/dashboard/assets/${assetId}`);
       await expect(
-        page.getByRole("main").getByRole("heading", { name: originalName }),
+        page.getByRole("banner").getByRole("heading", { name: originalName }),
       ).toBeVisible({ timeout: 30_000 });
       await page.screenshot({
         path: "output/application-audit/08-credential-before-edit.png",
@@ -124,13 +124,13 @@ test.describe("Asset credential metadata preservation", () => {
       });
       await page.getByRole("button", { name: "Save Changes" }).click();
       await expect(
-        page.getByRole("main").getByRole("heading", { name: updatedName }),
+        page.getByRole("banner").getByRole("heading", { name: updatedName }),
       ).toBeVisible({ timeout: 30_000 });
       await page.reload();
       await expect(
-        page.getByRole("main").getByRole("heading", { name: updatedName }),
+        page.getByRole("banner").getByRole("heading", { name: updatedName }),
       ).toBeVisible({ timeout: 30_000 });
-      await page.getByRole("button", { name: /10\.222\.222\.123/ }).click();
+      await expect(page.getByRole("heading", { name: "Linked Credentials" })).toBeVisible();
       await expect(
         page.getByText(credential.username, { exact: true }),
       ).toBeVisible();

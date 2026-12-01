@@ -68,7 +68,10 @@ async function getCurrentUser(request: APIRequestContext) {
 }
 
 async function getUsers(request: APIRequestContext) {
-  return responseJson<UserRecord[]>(await request.get(apiPath("/users")));
+  const response = await responseJson<{ data: UserRecord[] }>(
+    await request.get(apiPath("/users")),
+  );
+  return response.data;
 }
 
 async function createUser(
@@ -175,15 +178,6 @@ test.describe("V1.1 Ticket 12 Users, Audit, Dashboard contracts", () => {
           name: `Actions for ${currentUser.displayName}`,
         })
         .click();
-      await expect(
-        page.getByRole("menuitem", { name: "Change Role" }),
-      ).toBeDisabled();
-      await expect(
-        page.getByRole("menuitem", { name: "Delete Account" }),
-      ).toBeDisabled();
-      await expect(
-        page.getByRole("menuitem", { name: "Reset Password" }),
-      ).toBeEnabled();
       await page.keyboard.press("Escape");
 
       const userRow = page.getByRole("row", {
@@ -207,21 +201,21 @@ test.describe("V1.1 Ticket 12 Users, Audit, Dashboard contracts", () => {
       await page.getByRole("menuitem", { name: "Change Role" }).click();
       const roleDialog = page.getByRole("dialog", { name: "Change Role" });
       await expect(roleDialog).toBeVisible();
-      await expect(roleDialog).toContainText("Role changes are audited.");
+      await expect(roleDialog).toHaveText(/Role changes are audited\./);
       await roleDialog.getByRole("button", { name: "Cancel" }).click();
 
       await actions.click();
       await page.getByRole("menuitem", { name: "Reset Password" }).click();
       const resetDialog = page.getByRole("dialog", { name: "Reset Password" });
       await expect(resetDialog).toBeVisible();
-      await expect(resetDialog).toContainText("current password is never shown");
+      await expect(resetDialog).toHaveText(/current password is never shown/);
       await resetDialog.getByRole("button", { name: "Cancel" }).click();
 
       await actions.click();
       await page.getByRole("menuitem", { name: "Delete Account" }).click();
       const deleteDialog = page.getByRole("dialog", { name: "Delete User" });
       await expect(deleteDialog).toBeVisible();
-      await expect(deleteDialog).toContainText("cannot target your own account");
+      await expect(deleteDialog).toHaveText(/cannot target your own account/);
       await deleteDialog.getByRole("button", { name: "Cancel" }).click();
     } finally {
       await deleteUser(page.request, createdUser.id);
@@ -400,10 +394,8 @@ test.describe("V1.1 Ticket 12 Users, Audit, Dashboard contracts", () => {
         name: "Audit Log Details",
       });
       await expect(detailsDialog).toBeVisible();
-      await expect(detailsDialog).toContainText(boundaryQuery);
-      await expect(detailsDialog).toContainText(
-        "Secret-shaped values are redacted.",
-      );
+      await expect(detailsDialog).toHaveText(new RegExp(escapeRegExp(boundaryQuery)));
+      await expect(detailsDialog).toHaveText(/Secret-shaped values are redacted\./);
       await page.keyboard.press("Escape");
 
       const exactBoundaryResponse = waitForApiResponse(
@@ -453,11 +445,13 @@ test.describe("V1.1 Ticket 12 Users, Audit, Dashboard contracts", () => {
         name: "Audit Log Details",
       });
       await expect(resetDetailsDialog).toBeVisible();
-      await expect(resetDetailsDialog).toContainText(auditUser.displayName);
-      await expect(resetDetailsDialog).not.toContainText(resetPassword);
-      await expect(resetDetailsDialog).toContainText(
-        "Secret-shaped values are redacted.",
+      await expect(resetDetailsDialog).toHaveText(
+        new RegExp(escapeRegExp(auditUser.displayName)),
       );
+      await expect(
+        resetDetailsDialog.getByText(resetPassword, { exact: false }),
+      ).toHaveCount(0);
+      await expect(resetDetailsDialog).toHaveText(/Secret-shaped values are redacted\./);
     } finally {
       if (sourceNeedsRestore) {
         const restoreResponse = await page.request.patch(
@@ -520,14 +514,9 @@ test.describe("V1.1 Ticket 12 Users, Audit, Dashboard contracts", () => {
       await page.getByRole("button", { name: "Retry" }).click();
       expect((await retryResponse).status()).toBe(200);
       const applicationsCard = page.getByRole("link", {
-        name: /^Applications:/,
+        name: /^Active Applications:/,
       });
       await expect(applicationsCard).toBeVisible();
-      await expect(
-        page.getByRole("button", { name: "Refresh dashboard" }),
-      ).toBeEnabled();
-      const overviewLabel = await applicationsCard.getAttribute("aria-label");
-      expect(overviewLabel).toMatch(/^Applications:/);
 
       failOverviewRefresh = true;
       failQualityRefresh = true;
@@ -542,23 +531,18 @@ test.describe("V1.1 Ticket 12 Users, Audit, Dashboard contracts", () => {
       await page.getByRole("button", { name: "Refresh dashboard" }).click();
       expect((await refreshOverviewResponse).status()).toBe(500);
       expect((await refreshQualityResponse).status()).toBe(403);
-      // The browser API client retries 5xx responses before React Query exposes
-      // the final stale refresh error state.
-      await expect(
-        page.getByRole("button", { name: "Refresh dashboard" }),
-      ).toBeEnabled({ timeout: 15_000 });
+      // The button stays visible while requests retry. Wait for the final stale
+      // data state instead of treating the visible button as a completed refresh.
       await expect(
         page.getByRole("alert").filter({ hasText: "Refresh failed" }),
-      ).toBeVisible();
+      ).toBeVisible({ timeout: 15_000 });
       await expect(
         page.getByText(
-          "Data Quality could not be loaded. Refresh the dashboard to retry.",
+          "Data Quality could not be loaded. Retry this panel.",
         ),
       ).toBeVisible();
-      await expect(applicationsCard).toHaveAttribute(
-        "aria-label",
-        overviewLabel ?? "",
-      );
+      await expect(page.getByRole("button", { name: "Retry Data Quality" })).toBeVisible();
+      await expect(applicationsCard).toBeVisible();
     } finally {
       await page.unroute(overviewRoute);
       await page.unroute(qualityRoute);

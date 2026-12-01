@@ -13,7 +13,7 @@ test("Asset detail stays readable until Edit is requested", async ({ page }) => 
     timeout: 30_000,
   });
   await expect(
-    page.getByRole("main").getByRole("heading", { name: "app-prod-01" }),
+    page.getByRole("banner").getByRole("heading", { name: "app-prod-01" }),
   ).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText("Loading Asset Form...", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);

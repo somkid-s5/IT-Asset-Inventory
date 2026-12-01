@@ -8,11 +8,10 @@ import { usePageHeader } from '@/contexts/PageHeaderContext';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   AlertTriangle, CheckCircle2, Clock3, Monitor, RefreshCw, Search, Server, 
-  Columns, Download, ShieldAlert,
+  Columns, ShieldAlert,
   Box, Archive, ArchiveRestore
 } from 'lucide-react';
 import { toast } from 'sonner';
-import api from '@/services/api';
 import { VmFormDialog } from '@/components/LazyLoadedDialogs';
 import { EmptyState } from '@/components/EmptyState';
 import { EnvironmentBadge, InventoryPagination, InventoryQueryStateView } from '@/components/inventory';
@@ -23,6 +22,7 @@ import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { type VmDiscoveryItem, type VmInventoryEnvironment, type VmInventoryItem, type VmListResponse, type VmViewCounts } from '@/lib/vm-inventory';
+import { MissingDetailsBadge, VmSyncOutcomeBadge } from './sync-outcome-badge';
 import { archiveVmInventory, getVmDiscoveries, getVmDiscovery, getVmInventory, restoreVmInventory } from '@/services/vm';
 import { useAuth } from '@/contexts/AuthContext';
 import {
@@ -112,7 +112,7 @@ export default function VmPage() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const { user } = useAuth();
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: "/dashboard/virtual-machines" });
   const initialView = searchParams.get('view') as InventoryView | null;
   const [activeView, setActiveView] = useState<InventoryView>(initialView && ['PENDING', 'ACTIVE', 'ORPHANED', 'ARCHIVED'].includes(initialView) ? initialView : 'ACTIVE');
   const [searchTerm, setSearchTerm] = useState(() => searchParams.get('q') ?? '');
@@ -400,103 +400,6 @@ type VmTableControls = {
 };
 
 function TableHeaderToolbar({ table, view, setView, stats, searchTerm, onSearchChange, sortBy, sortDir, onSortChange, environment, onEnvironmentChange }: { table: any, view: InventoryView, setView: (v: InventoryView) => void, stats: any, searchTerm: string, onSearchChange: (v: string) => void } & Pick<VmTableControls, 'sortBy' | 'sortDir' | 'onSortChange' | 'environment' | 'onEnvironmentChange'>) {
-  const handleExport = () => {
-    const dataToExport = table.getRowModel().rows.map((row: any) => row.original);
-
-    let exportData: any[] = [];
-    
-    if (view === 'PENDING') {
-      exportData = dataToExport.map((vm: any) => ({
-        VMName: vm.name,
-        SystemName: vm.systemName || '',
-        IPAddress: vm.primaryIp || '',
-        Source: vm.sourceName,
-        Cluster: vm.cluster || '',
-        Host: vm.host,
-        GuestOS: vm.guestOs || '',
-        CPUCores: vm.cpuCores || '',
-        MemoryGB: vm.memoryGb || '',
-        StorageGB: vm.storageGb || '',
-        NetworkLabel: vm.networkLabel || '',
-        PowerState: vm.powerState,
-        vCenterId: vm.externalId || vm.moid || '',
-        Tags: (vm.tags || []).join('; '),
-        SuggestedOwner: vm.suggestedOwner || vm.owner || '',
-        SuggestedEnvironment: vm.suggestedEnvironment || vm.environment || '',
-        Notes: vm.notes || vm.note || vm.description || '',
-      }));
-    } else {
-      exportData = dataToExport.map((vm: any) => ({
-        SystemName: vm.systemName || vm.displayName || '',
-        VMName: vm.name,
-        IPAddress: vm.primaryIp || '',
-        vCenter: vm.vcenterName || vm.sourceName || '',
-        Environment: vm.environment || '',
-        Cluster: vm.cluster || '',
-        Host: vm.host || '',
-        GuestOS: vm.guestOs || '',
-        CPUCores: vm.cpuCores || '',
-        MemoryGB: vm.memoryGb || '',
-        StorageGB: vm.storageGb || '',
-        NetworkLabel: vm.networkLabel || '',
-        PowerState: vm.powerState,
-        Lifecycle: vm.lifecycleState || '',
-        SyncStatus: vm.syncState || '',
-        Owner: vm.owner || '',
-        BusinessUnit: vm.businessUnit || '',
-        SLATier: vm.slaTier || '',
-        ServiceRole: vm.serviceRole || '',
-        Criticality: vm.criticality || '',
-        Tags: (vm.tags || []).join('; '),
-        Description: vm.description || vm.notes || '',
-      }));
-    }
-
-    if (exportData.length === 0) {
-      toast.error('No data to export');
-      return;
-    }
-
-    const headers = Object.keys(exportData[0]).join(',');
-    const csvRows = exportData.map(row => 
-      Object.values(row).map(val => `"${String(val ?? '').replace(/"/g, '""')}"`).join(',')
-    );
-    
-    const BOM = "\uFEFF";
-    const csvString = BOM + [headers, ...csvRows].join('\n');
-    const blob = new Blob([csvString], { type: 'application/octet-stream' });
-    const url = window.URL.createObjectURL(blob);
-    
-    const link = document.createElement('a');
-    const fileName = `VMs_${view}_Export_${new Date().toLocaleDateString('th-TH').replace(/\//g, '-')}.csv`;
-    
-    link.href = url;
-    link.setAttribute('download', fileName);
-    link.download = fileName;
-    
-    document.body.appendChild(link);
-    
-    const event = new MouseEvent('click', {
-      bubbles: true,
-      cancelable: true,
-      view: window
-    });
-    link.dispatchEvent(event);
-
-    void api.post('/audit-logs/export', {
-      resource: `virtual-machines:${view.toLowerCase()}`,
-      count: exportData.length,
-      query: searchTerm.trim() || undefined,
-    }).catch(() => undefined);
-
-    setTimeout(() => {
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(url);
-    }, 200);
-
-    toast.success(`Exported ${exportData.length} ${view.toLowerCase()} items from this page`);
-  };
-
   return (
     <div className="flex flex-col gap-3 border-b border-border bg-muted/80 p-3 sm:p-4 lg:flex-row lg:items-center lg:justify-between">
       {/* Left: View Tabs */}
@@ -575,11 +478,6 @@ function TableHeaderToolbar({ table, view, setView, stats, searchTerm, onSearchC
         >
           {sortDir === 'asc' ? 'A–Z' : 'Z–A'}
         </Button>
-        <Button variant="outline" size="sm" className="h-9 shrink-0 bg-card px-3" onClick={handleExport}>
-          <Download className="h-4 w-4 mr-2" />
-          Export
-        </Button>
-        
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="outline" size="icon" className="h-9 w-9 shrink-0 bg-card" aria-label="Toggle Columns">
@@ -644,6 +542,11 @@ function PendingTable({ data, queryState, onRetry, onOpen, openingId, canSetup, 
     { accessorKey: 'host', header: "Host", cell: ({ getValue }) => <span className="text-xs text-muted-foreground">{getValue() as string}</span> },
     { accessorKey: 'powerState', header: "Power Status", cell: ({ getValue }) => getPowerStateBadge(getValue() as string) },
     {
+      accessorKey: 'lastSyncOutcome',
+      header: "Last Pull",
+      cell: ({ row }) => <div className="flex flex-wrap gap-1.5"><VmSyncOutcomeBadge outcome={row.original.lastSyncOutcome} /><MissingDetailsBadge sourceMissingFields={row.original.sourceMissingFields} /></div>,
+    },
+    {
       id: 'actions',
       cell: ({ row }) => (
         <div className="text-right">
@@ -697,6 +600,7 @@ function PendingTable({ data, queryState, onRetry, onOpen, openingId, canSetup, 
                 <div className="min-w-0">
                   <h3 className="break-words font-semibold text-foreground">{item.systemName || item.name}</h3>
                   <p className="mt-1 break-words text-xs text-muted-foreground">{item.name}</p>
+                  <div className="mt-2 flex flex-wrap gap-1.5"><VmSyncOutcomeBadge outcome={item.lastSyncOutcome} /><MissingDetailsBadge sourceMissingFields={item.sourceMissingFields} /></div>
                 </div>
                 <Badge variant={item.state === "READY_TO_PROMOTE" ? "success" : "warning"}>{discoveryLabel}</Badge>
               </div>
@@ -761,6 +665,11 @@ function ActiveTable({ data, queryState, onRetry, onOpen, onArchive, searchTerm,
     { accessorKey: 'vcenterName', header: "Source", cell: ({ getValue }) => <span className="text-xs text-muted-foreground">{getValue() as string}</span> },
     { accessorKey: 'powerState', header: "Power Status", cell: ({ getValue }) => getPowerStateBadge(getValue() as string) },
     {
+      accessorKey: 'lastSyncOutcome',
+      header: "Last Pull",
+      cell: ({ row }) => <div className="flex flex-wrap gap-1.5"><VmSyncOutcomeBadge outcome={row.original.lastSyncOutcome} /><MissingDetailsBadge sourceMissingFields={row.original.sourceMissingFields} /></div>,
+    },
+    {
       id: 'actions',
       cell: ({ row }) => (
         <div className="flex items-center justify-end gap-1 text-right">
@@ -817,6 +726,7 @@ function ActiveTable({ data, queryState, onRetry, onOpen, onArchive, searchTerm,
                 <div className="min-w-0">
                   <button type="button" className="break-words text-left font-semibold text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2" onClick={() => onOpen(vm.id)}>{vm.systemName}</button>
                   <p className="mt-1 break-words text-xs text-muted-foreground">{vm.name}</p>
+                  <div className="mt-2 flex flex-wrap gap-1.5"><VmSyncOutcomeBadge outcome={vm.lastSyncOutcome} /><MissingDetailsBadge sourceMissingFields={vm.sourceMissingFields} /></div>
                 </div>
                 <EnvironmentBadge value={vm.environment} className="shrink-0 text-[10px] font-bold" />
               </div>
@@ -860,6 +770,13 @@ function OrphanedTable({ data, queryState, onRetry, archived = false, onRestore,
     { accessorKey: 'name', header: "VM Name", cell: ({ getValue }) => <span className="text-xs text-muted-foreground">{getValue() as string}</span> },
     { accessorKey: 'primaryIp', header: "IP Address", cell: ({ getValue }) => <span className="font-mono text-[11px] opacity-70 tabular-nums">{getValue() as string}</span> },
     { accessorKey: 'sourceName', header: "Source", cell: ({ getValue }) => <span className="text-xs text-muted-foreground">{getValue() as string}</span> },
+    {
+      id: 'sourcePresence',
+      header: "Source Presence",
+      cell: ({ row }) => archived
+        ? <Badge variant="neutral">Archived</Badge>
+        : <div className="flex flex-wrap gap-1.5"><VmSyncOutcomeBadge outcome={row.original.lastSyncOutcome ?? "MISSING"} /><MissingDetailsBadge sourceMissingFields={row.original.sourceMissingFields} /></div>,
+    },
     { accessorKey: 'lastSeen', header: "Last Seen", cell: ({ getValue }) => <span className="text-xs text-muted-foreground whitespace-nowrap">{getValue() as string}</span> },
     {
       id: 'actions',
@@ -918,6 +835,7 @@ function OrphanedTable({ data, queryState, onRetry, archived = false, onRestore,
                 <div className="min-w-0">
                   <button type="button" className="break-words text-left font-semibold text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2" onClick={() => onOpen(vm.id)}>{vm.displayName || vm.name}</button>
                   <p className="mt-1 break-words text-xs text-muted-foreground">{vm.name}</p>
+                  {!archived ? <div className="mt-2 flex flex-wrap gap-1.5"><VmSyncOutcomeBadge outcome={vm.lastSyncOutcome ?? "MISSING"} /><MissingDetailsBadge sourceMissingFields={vm.sourceMissingFields} /></div> : null}
                 </div>
                 <Badge variant={archived ? "neutral" : "danger"}>{archived ? "Archived" : "Missing from source"}</Badge>
               </div>

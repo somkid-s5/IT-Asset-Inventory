@@ -21,7 +21,7 @@ test.describe('KB Document CRUD Operations', () => {
     // Trigger validations
     const publishButton = page.getByRole('button', { name: /Publish Document/i });
     await publishButton.click();
-    await expect(page.getByText('Please fill all required fields')).toBeVisible();
+    await expect(page.getByRole('main').getByRole('alert').getByText('Add a title, choose a category, and write document content before saving.')).toBeVisible();
 
     // Fill form
     const uniqueTitle = `E2E CRUD Doc ${Date.now()}`;
@@ -72,7 +72,7 @@ test.describe('KB Document CRUD Operations', () => {
 
     // Verify detail view page
     await expect(
-      page.getByRole('main').getByRole('heading', { name: uniqueTitle, level: 1 }),
+      page.getByRole('banner').getByRole('heading', { name: uniqueTitle, level: 1 }),
     ).toBeVisible({ timeout: 15000 });
 
     // Edit Document
@@ -86,6 +86,12 @@ test.describe('KB Document CRUD Operations', () => {
     await expect(titleEditInput).toBeVisible();
     await titleEditInput.fill(updatedTitle);
 
+    const editUrl = page.url();
+    const backGuardDialog = page.waitForEvent('dialog');
+    await page.evaluate(() => window.history.back());
+    const backDialog = await backGuardDialog;
+    await backDialog.dismiss();
+    await expect(page).toHaveURL(editUrl);
     const saveChangesButton = page.getByRole('button', { name: /Save Changes/i });
     await saveChangesButton.click();
 
@@ -97,15 +103,23 @@ test.describe('KB Document CRUD Operations', () => {
 
     // Verify updated title on details page
     await expect(
-      page.getByRole('main').getByRole('heading', { name: updatedTitle, level: 1 }),
+      page.getByRole('banner').getByRole('heading', { name: updatedTitle, level: 1 }),
+    ).toBeVisible();
+
+    // The unsaved guard belongs to the editor. After saving and leaving it,
+    // Browser Back must reach the prior category page without a stale guard.
+    await page.evaluate(() => window.history.back());
+    await expect(
+      page.getByRole('main').getByRole('heading', { name: 'General', level: 2 }),
+    ).toBeVisible();
+    await page.evaluate(() => window.history.forward());
+    await expect(
+      page.getByRole('banner').getByRole('heading', { name: updatedTitle, level: 1 }),
     ).toBeVisible();
 
     // Clean up / Delete Document
     // Dialog confirm needs to be handled via Page dialog event
-    page.once('dialog', async (dialog) => {
-      expect(dialog.message()).toContain('delete this document?');
-      await dialog.accept();
-    });
+    page.once('dialog', async (dialog) => await dialog.accept());
 
     const deleteButton = page.getByRole('button', { name: /Delete Document/i });
     await expect(deleteButton).toBeVisible();
@@ -117,5 +131,44 @@ test.describe('KB Document CRUD Operations', () => {
       waitUntil: 'domcontentloaded',
     });
     await expect(page.getByRole('heading', { name: 'SysOps Knowledge Base' })).toBeVisible();
+  });
+
+  test('releases the unsaved-navigation guard after discarding a document edit', async ({ page }) => {
+    await page.goto('/dashboard/docs', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByRole('heading', { name: 'SysOps Knowledge Base' })).toBeVisible();
+
+    const categoryCard = page.getByRole('heading', { name: 'General' });
+    await categoryCard.scrollIntoViewIfNeeded();
+    await categoryCard.click();
+
+    const documentLink = page.getByRole('link', { name: 'Open Getting Started' });
+    await expect(documentLink).toBeVisible();
+    await Promise.all([
+      page.waitForURL(/\/dashboard\/docs\/[^/]+$/, {
+        timeout: 30000,
+        waitUntil: 'domcontentloaded',
+      }),
+      documentLink.click(),
+    ]);
+
+    await page.getByRole('button', { name: 'Edit Document' }).click();
+    const titleInput = page.getByPlaceholder('Enter title...');
+    await titleInput.fill('Getting Started — draft to discard');
+    const editUrl = page.url();
+
+    const discardDialogPromise = page.waitForEvent('dialog');
+    await page.evaluate(() => window.history.back());
+    const discardDialog = await discardDialogPromise;
+    await discardDialog.accept();
+
+    await expect(page).not.toHaveURL(editUrl);
+    await expect(
+      page.getByRole('main').getByRole('heading', { name: 'General', level: 2 }),
+    ).toBeVisible();
+
+    const categoryUrl = page.url();
+    await page.evaluate(() => window.history.back());
+    await expect(page).not.toHaveURL(categoryUrl);
+    await expect(page).not.toHaveURL(editUrl);
   });
 });

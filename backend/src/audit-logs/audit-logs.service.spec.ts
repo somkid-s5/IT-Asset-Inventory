@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { AuditAction } from '@prisma/client';
+import { AuditAction } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogsService, redactAuditDetails } from './audit-logs.service';
 

@@ -4,7 +4,7 @@ import {
   VmEnvironment,
   VmLifecycleState,
   VmPowerState,
-} from '@prisma/client';
+} from '../generated/prisma/client';
 import { BadRequestException } from '@nestjs/common';
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';

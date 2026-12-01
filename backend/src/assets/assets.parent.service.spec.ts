@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AssetsService } from './assets.service';
+import { installPrismaTransactionTestSupport } from '../../test/prisma-transaction-test-support';
 
 type AssetUpdateCall = {
   where: { id: string };
@@ -37,7 +38,12 @@ describe('AssetsService parent hierarchy', () => {
   };
 
   function makeHarness() {
-    const parentFindUnique = jest.fn();
+    const parentFindUnique = jest.fn(
+      (args: { where: { id: string } }): Promise<{ id: string; parentId: string | null } | null> => {
+        void args;
+        return Promise.resolve(null);
+      },
+    );
     let capturedUpdate: AssetUpdateCall | undefined;
     const txUpdate = jest.fn((args: AssetUpdateCall) => {
       capturedUpdate = args;
@@ -48,8 +54,18 @@ describe('AssetsService parent hierarchy', () => {
     });
     const auditCreate = jest.fn().mockResolvedValue({});
     const transaction = jest.fn(
-      (callback: (tx: { asset: { update: typeof txUpdate } }) => unknown) =>
-        Promise.resolve(callback({ asset: { update: txUpdate } })),
+      (callback: (tx: { asset: { findUnique: jest.Mock; update: typeof txUpdate }; auditLog: { create: jest.Mock } }) => unknown) =>
+        Promise.resolve(callback({
+          asset: {
+            findUnique: jest.fn((args: { where: { id: string } }) =>
+              args.where.id === baseAsset.id
+                ? Promise.resolve(baseAsset)
+                : parentFindUnique(args),
+            ),
+            update: txUpdate,
+          },
+          auditLog: { create: jest.fn().mockResolvedValue({}) },
+        })),
     );
 
     const prisma = {
@@ -59,6 +75,7 @@ describe('AssetsService parent hierarchy', () => {
       auditLog: { create: auditCreate },
       $transaction: transaction,
     } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
 
     const service = new AssetsService(prisma, {} as CredentialsService);
     jest.spyOn(service, 'findOne').mockResolvedValue(baseAsset as never);
@@ -98,7 +115,7 @@ describe('AssetsService parent hierarchy', () => {
         'user-1',
       ),
     ).rejects.toThrow(new BadRequestException('Parent asset does not exist.'));
-    expect(harness.transaction).not.toHaveBeenCalled();
+    expect(harness.transaction).toHaveBeenCalled();
   });
 
   it('rejects selecting the asset itself as parent', async () => {
@@ -114,7 +131,7 @@ describe('AssetsService parent hierarchy', () => {
       new BadRequestException('An asset cannot be its own parent.'),
     );
     expect(harness.parentFindUnique).not.toHaveBeenCalled();
-    expect(harness.transaction).not.toHaveBeenCalled();
+    expect(harness.transaction).toHaveBeenCalled();
   });
 
   it('rejects a parent that would create a hierarchy loop', async () => {
@@ -135,7 +152,7 @@ describe('AssetsService parent hierarchy', () => {
         'Asset parent selection would create a hierarchy loop.',
       ),
     );
-    expect(harness.transaction).not.toHaveBeenCalled();
+    expect(harness.transaction).toHaveBeenCalled();
   });
 
   it('uses a lightweight searchable projection for parent lookup', async () => {

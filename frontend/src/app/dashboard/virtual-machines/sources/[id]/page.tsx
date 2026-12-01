@@ -32,6 +32,7 @@ import {
   getVmDiscovery,
   promoteVmDiscovery,
 } from "@/services/vm";
+import { MissingDetailsBadge, VmSyncOutcomeBadge } from "../../sync-outcome-badge";
 
 function getPlacementResolutionCopy(
   resolution: string | undefined,
@@ -54,7 +55,7 @@ function getPlacementResolutionCopy(
 export default function VmSourceDetailPage() {
   const params = useParams();
   const router = useRouter();
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: `/dashboard/virtual-machines/sources/${params.id}` });
   const { user } = useAuth();
   const canEdit = user?.role === "ADMIN" || user?.role === "EDITOR";
   const canAdmin = user?.role === "ADMIN";
@@ -189,6 +190,8 @@ export default function VmSourceDetailPage() {
                   >
                     {stateLabel}
                   </span>
+                  <VmSyncOutcomeBadge outcome={draft.lastSyncOutcome} />
+                  <MissingDetailsBadge sourceMissingFields={draft.sourceMissingFields} />
                   <span className="rounded-full border border-border bg-background px-2.5 py-0.5 text-xs text-muted-foreground">
                     {draft.sourceName}
                   </span>

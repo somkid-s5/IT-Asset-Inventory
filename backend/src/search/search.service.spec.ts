@@ -1,4 +1,4 @@
-import { AssetStatus, DatabaseStatus } from '@prisma/client';
+import { AssetStatus, DatabaseStatus } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SearchService } from './search.service';
 

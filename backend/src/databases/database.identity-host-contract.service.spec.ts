@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { DatabasesService } from './databases.service';
+import { installPrismaTransactionTestSupport } from '../../test/prisma-transaction-test-support';
 
 type HostIdentity = {
   host: string | null;
@@ -69,6 +70,7 @@ describe('DatabasesService identity and host contract', () => {
       },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
     const service = new DatabasesService(prisma, {} as CredentialsService);
 
     await service.create(
@@ -99,6 +101,7 @@ describe('DatabasesService identity and host contract', () => {
       asset: { findUnique: jest.fn().mockResolvedValue({ id: 'asset-1' }) },
       vmInventory: { findUnique: jest.fn() },
     } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
     const service = new DatabasesService(prisma, {} as CredentialsService);
     const internals = service as unknown as HostContractInternals;
 

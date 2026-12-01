@@ -8,6 +8,7 @@
 *.env
 **/*.env
 **/.*.env
+!deploy/.env.production.example
 
 # Dependency directories
 node_modules/
@@ -48,6 +49,7 @@ todos/
 lint_results.txt
 lint_report.json
 backend/uploads/
+backend/src/generated/prisma/
 backups/
 
 # Test coverage
@@ -63,3 +65,13 @@ frontend/test-results/
 .vercel/
 .npm/
 .yarn/
+
+# Local audit & UAT evidence artifacts
+audit-2026-*/
+.ux-audit/
+browser-uat-*-evidence/
+frontend/output/
+backend/.audit-*
+backend/prisma/.audit-*
+.nvmrc
+__pycache__/

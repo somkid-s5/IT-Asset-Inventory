@@ -1,6 +1,29 @@
 export type VmPowerState = "RUNNING" | "STOPPED" | "SUSPENDED";
 export type VmInventoryEnvironment = "PROD" | "TEST" | "UAT";
 export type VmDiscoveryState = "NEEDS_CONTEXT" | "READY_TO_PROMOTE" | "DRIFTED";
+export type VmLastSyncOutcome =
+  | "NEW"
+  | "CHANGED"
+  | "UNCHANGED"
+  | "MISSING"
+  | "RETURNED";
+export type VmSyncOutcomes = {
+  new: number;
+  changed: number;
+  unchanged: number;
+  missing: number;
+  returned: number;
+  incompleteDetails: number;
+};
+
+export const VM_LAST_SYNC_OUTCOME_LABELS: Record<VmLastSyncOutcome, string> = {
+  NEW: "Newly found",
+  CHANGED: "Changed",
+  UNCHANGED: "No change",
+  MISSING: "Missing from source",
+  RETURNED: "Returned",
+};
+
 export type VmLifecycleState =
   "DRAFT" | "ACTIVE" | "DELETED_IN_VCENTER" | "ARCHIVED";
 export type VmCriticality =
@@ -69,7 +92,9 @@ export interface VmDiscoveryItem {
   state: VmDiscoveryState;
   completeness: number;
   missingFields: string[];
+  sourceMissingFields?: string[] | null;
   lastSeen: string;
+  lastSyncOutcome?: VmLastSyncOutcome | null;
   tags: string[];
   guestAccountsCount: number;
   owner?: string | null;
@@ -119,6 +144,9 @@ export interface VmInventoryItem {
   description: string;
   tags: string[];
   lastSyncAt: string;
+  lastSyncOutcome?: VmLastSyncOutcome | null;
+  missingFields?: string[];
+  sourceMissingFields?: string[] | null;
   syncedFields: string[];
   guestAccountsCount: number;
   hostedDatabases?: Array<{

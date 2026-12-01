@@ -16,7 +16,7 @@ Deliver a repeatable production deployment on one internal VM where the complete
 - [ ] PostgreSQL is persisted and not unnecessarily exposed to the LAN.
 - [ ] Restarting containers and rebooting the Deployment VM restores a healthy stack without deleting created users or records.
 - [ ] Liveness and readiness endpoints distinguish process availability from database readiness.
-- [ ] Application-managed Backup, Restore, NetBackup configuration, DNS, and Kubernetes are absent from this ticket.
+- [ ] Application-managed Backup/Restore, vendor-specific backup integration, DNS, and Kubernetes are absent from this ticket.
 
 ## Blocked by
 

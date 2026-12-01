@@ -5,6 +5,7 @@ import type {
   VmInventoryItem,
   VmListQuery,
   VmListResponse,
+  VmSyncOutcomes,
   VmVCenterSource,
 } from "@/lib/vm-inventory";
 
@@ -21,6 +22,7 @@ export type SaveVmDraftPayload = {
   lifecycleState?: "DRAFT" | "ACTIVE" | "DELETED_IN_VCENTER" | "ARCHIVED";
   tags?: string;
   guestAccounts?: Array<{
+    id?: string;
     username: string;
     password?: string;
     accessMethod: string;
@@ -41,7 +43,7 @@ export type SaveVmSourcePayload = {
   endpoint: string;
   username?: string;
   password?: string;
-  syncInterval: string;
+  syncInterval?: string;
   notes?: string;
 };
 
@@ -60,11 +62,42 @@ export type VmSourceActionResult = {
   version?: string;
   successCount?: number;
   failedCount?: number;
+  staleCount?: number;
   discoveredCount?: number;
+  outcomes?: VmSyncOutcomes;
+  sourceResults?: VmSourcePullResult[];
 };
+
+export type VmSourcePullResult = {
+  sourceId: string;
+  sourceName: string;
+  success: boolean;
+  message: string;
+  outcomes: VmSyncOutcomes;
+};
+
+export function getVmRequestErrorMessage(error: unknown, fallback: string) {
+  const message =
+    typeof error === "object" && error !== null && "response" in error
+      ? (error as { response?: { data?: { message?: unknown } } }).response?.data
+          ?.message
+      : undefined;
+
+  if (typeof message === "string") return message;
+  if (Array.isArray(message)) {
+    const details = message.filter((entry): entry is string => typeof entry === "string");
+    if (details.length > 0) return details.join(" ");
+  }
+  return fallback;
+}
 
 export async function getVmSources() {
   const response = await api.get<VmVCenterSource[]>("/vm/sources");
+  return response.data;
+}
+
+export async function getVmSource(id: string) {
+  const response = await api.get<VmVCenterSource>(`/vm/sources/${id}`);
   return response.data;
 }
 

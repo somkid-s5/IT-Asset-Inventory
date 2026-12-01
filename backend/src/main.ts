@@ -3,6 +3,7 @@ import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
+import type { NextFunction, Request, Response } from 'express';
 import { GlobalExceptionFilter } from './filters/http-exception.filter';
 
 async function bootstrap() {
@@ -26,7 +27,32 @@ async function bootstrap() {
     process.exit(1);
   }
 
+  if (
+    process.env.NODE_ENV === 'production' &&
+    process.env.COOKIE_SECURE !== 'true'
+  ) {
+    console.error(
+      'CRITICAL: COOKIE_SECURE must be explicitly set to true in production mode',
+    );
+    process.exit(1);
+  }
+
   const app = await NestFactory.create(AppModule);
+  // Drain in-flight HTTP work and module-owned background tasks before the
+  // Prisma pool closes during container replacement or a local Ctrl+C.
+  app.enableShutdownHooks(['SIGINT', 'SIGTERM']);
+
+  // API responses contain credentials and other internal inventory data. Mark
+  // them non-cacheable before guards/controllers run so denials and errors are
+  // protected by the same policy as successful responses.
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.path?.startsWith('/api/') || req.path?.startsWith('/uploads/')) {
+      res.setHeader('Cache-Control', 'no-store, private, max-age=0');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
+    next();
+  });
 
   // Trust proxy (necessary when behind Nginx reverse proxy to get correct protocol/IP)
   // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call

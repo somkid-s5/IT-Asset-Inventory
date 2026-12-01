@@ -9,7 +9,6 @@ test("document detail replaces the preceding Application header", async ({ page 
   await expect(page.getByRole("link", { name: "Getting Started" })).toBeVisible({ timeout: 30_000 });
   await page.getByRole("link", { name: "Getting Started" }).click();
   await expect(page).toHaveURL(/\/dashboard\/docs\/[^/]+$/, { timeout: 30_000 });
-  await expect(page.getByRole("main").getByRole("heading", { name: "Getting Started" }).first()).toBeVisible();
   await expect(page.getByRole("banner").getByRole("heading", { name: "Getting Started" })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("banner").getByRole("link", { name: "Knowledge Base" })).toBeVisible({ timeout: 30_000 });
 });
@@ -36,7 +35,6 @@ test("document header follows an edit and subsequent navigation", async ({ page 
     await page.getByPlaceholder("Enter title...").fill(updatedTitle);
     await page.getByRole("button", { name: "Save Changes" }).click();
     await expect(page.getByRole("banner").getByRole("heading", { name: updatedTitle })).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByRole("main").getByRole("heading", { name: updatedTitle })).toBeVisible();
     await page.getByRole("link", { name: "Applications", exact: true }).click();
     await expect(page.getByRole("banner").getByRole("heading", { name: "Applications" })).toBeVisible({ timeout: 30_000 });
   } finally {

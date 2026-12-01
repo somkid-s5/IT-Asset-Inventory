@@ -7,10 +7,8 @@ test.describe('VM Detail Page Features', () => {
     await page.goto('/dashboard/virtual-machines');
     await expect(page.getByRole('heading', { name: 'Compute & Virtualization Inventory' })).toBeVisible({ timeout: 10000 });
 
-    // Locate the VM row for the seeded vm-prod-01 and click its Details button
-    const vmRow = page.getByRole('row', { name: /vm-prod-01/i });
-    const detailsButton = vmRow.getByRole('button', { name: 'Details' });
-    await expect(detailsButton, 'Prerequisite error: vm-prod-01 was not found in the active VM list. Reseed of the database is required to run this test.').toBeVisible({
+    const detailsButton = page.getByRole('button', { name: 'VM-PROD-01.infrapilot.local', exact: true });
+    await expect(detailsButton).toBeVisible({
       timeout: 10000,
     });
     await detailsButton.click();

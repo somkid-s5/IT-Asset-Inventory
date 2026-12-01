@@ -35,6 +35,23 @@ function sheetText(workbook: Workbook, sheetName: string) {
 test.describe("Sensitive Inventory Export V1 acceptance - Administrator", () => {
   test.use({ storageState: "playwright/.auth/admin.json" });
 
+  test("explains how to retry when the export connection is interrupted", async ({
+    page,
+  }) => {
+    const admin = getE2eCredentials("admin");
+    await page.route("**/api/export/inventory", (route) => route.abort("failed"));
+    await page.goto("/dashboard/export");
+
+    await page.getByLabel("Confirm your account password").fill(admin.password);
+    await page
+      .getByLabel("Workbook password", { exact: true })
+      .fill(EXPORT_PASSPHRASE);
+    await page.getByLabel("Confirm workbook password").fill(EXPORT_PASSPHRASE);
+    await page.getByRole("button", { name: "Download encrypted XLSX" }).click();
+
+    await expect(page.getByRole("alert").filter({ hasText: "Check your connection and try again." })).toBeVisible();
+  });
+
   test("downloads a genuinely encrypted workbook with credentials and relationships but excluded content absent", async ({
     page,
   }) => {
@@ -46,6 +63,9 @@ test.describe("Sensitive Inventory Export V1 acceptance - Administrator", () => 
     ).toBeVisible();
     await expect(
       page.getByText(/operational passwords in plaintext after it is opened/i),
+    ).toBeVisible();
+    await expect(
+      page.getByText(/one export runs at a time and includes up to 2,500 records/i),
     ).toBeVisible();
 
     await page.getByLabel("Confirm your account password").fill(admin.password);
@@ -136,7 +156,7 @@ test.describe("Sensitive Inventory Export V1 acceptance - non-Admin", () => {
     ).toHaveCount(0);
 
     await page.goto("/dashboard/export");
-    await expect(page.getByText("Administrator access required")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Access Denied" })).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Download encrypted XLSX" }),
     ).toHaveCount(0);

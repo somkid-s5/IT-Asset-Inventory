@@ -78,11 +78,24 @@ export class AuthController {
   private setAuthCookie(res: Response, token: string) {
     res.cookie('access_token', token, {
       httpOnly: true,
-      secure: process.env.COOKIE_SECURE === 'true',
+      secure: this.isSecureCookie(),
       sameSite: 'lax',
       maxAge: 24 * 60 * 60 * 1000, // 1 day
       path: '/',
     });
+  }
+
+  private isSecureCookie() {
+    if (
+      process.env.NODE_ENV === 'production' &&
+      process.env.COOKIE_SECURE !== 'true'
+    ) {
+      throw new Error('COOKIE_SECURE=true is required in production.');
+    }
+    return (
+      process.env.NODE_ENV === 'production' ||
+      process.env.COOKIE_SECURE === 'true'
+    );
   }
 
   @Patch('change-password')
@@ -90,12 +103,18 @@ export class AuthController {
   changePassword(
     @Body() changePasswordDto: ChangePasswordDto,
     @Req() req: express.Request & { user: { id: string } },
+    @Res({ passthrough: true }) res: Response,
   ) {
-    return this.authService.changePassword(
-      req.user.id,
-      changePasswordDto.currentPassword,
-      changePasswordDto.newPassword,
-    );
+    return this.authService
+      .changePassword(
+        req.user.id,
+        changePasswordDto.currentPassword,
+        changePasswordDto.newPassword,
+      )
+      .then(({ access_token, success }) => {
+        this.setAuthCookie(res, access_token);
+        return { success };
+      });
   }
 
   @Patch('profile')
@@ -118,18 +137,19 @@ export class AuthController {
     @Req() req: express.Request,
     @Res({ passthrough: true }) res: Response,
   ) {
+    const secure = this.isSecureCookie();
+    res.clearCookie('access_token', {
+      httpOnly: true,
+      secure,
+      sameSite: 'lax',
+      path: '/',
+    });
     const cookies = req.cookies as Record<string, string> | undefined;
     const authHeader = req.headers.authorization;
     const token = cookies?.access_token || authHeader?.replace('Bearer ', '');
     if (token) {
       await this.authService.logout(token);
     }
-    res.clearCookie('access_token', {
-      httpOnly: true,
-      secure: process.env.COOKIE_SECURE === 'true',
-      sameSite: 'lax',
-      path: '/',
-    });
     return { success: true };
   }
 }

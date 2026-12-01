@@ -140,7 +140,7 @@ function getErrorMessage(error: any, fallback: string) {
 }
 
 export default function UsersPage() {
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: "/dashboard/users" });
   const { user, loading } = useAuth();
   const queryClient = useQueryClient();
   const [activeRole, setActiveRole] = useState<"ALL" | Role>("ALL");

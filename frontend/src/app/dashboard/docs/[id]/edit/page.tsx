@@ -54,7 +54,7 @@ const NotionEditor = dynamic(() => import("@/components/NotionEditor"), {
 export default function EditArticlePage() {
   const router = useRouter();
   const { id } = useParams();
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: `/dashboard/docs/${id}/edit` });
   const { user, loading: authLoading } = useAuth();
   const canAuthor = user?.role === "ADMIN" || user?.role === "EDITOR";
   const [isSubmitting, setIsSubmitting] = useState(false);

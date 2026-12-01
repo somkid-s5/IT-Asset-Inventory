@@ -63,9 +63,14 @@ export function PageHeaderProvider({ children }: { children: ReactNode }) {
   return <PageHeaderContext.Provider value={value}>{children}</PageHeaderContext.Provider>;
 }
 
-export function usePageHeader({ registerOwner = true }: { registerOwner?: boolean } = {}) {
+type PageHeaderOptions =
+  | { registerOwner?: true; routePathname: string }
+  | { registerOwner: false; routePathname?: never };
+
+export function usePageHeader({ registerOwner = true, routePathname }: PageHeaderOptions) {
   const context = useContext(PageHeaderContext);
-  const pathname = usePathname();
+  // An outgoing page can remain mounted during a client navigation.
+  const pathname = routePathname ?? '';
   const owner = useMemo(() => Symbol('page-header-owner'), []);
 
   if (!context) {

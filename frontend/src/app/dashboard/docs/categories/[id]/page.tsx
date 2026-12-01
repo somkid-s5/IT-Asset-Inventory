@@ -23,6 +23,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { InventoryQueryStateView } from "@/components/inventory";
+import { PageBackLink } from "@/components/PageBackLink";
 import { useInventoryQueryState } from "@/lib/inventory-query-state";
 
 const getInitials = (name: string) => {
@@ -38,7 +39,7 @@ const getInitials = (name: string) => {
 export default function CategoryPage() {
   const { id } = useParams();
   const router = useRouter();
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: `/dashboard/docs/categories/${id}` });
   const { user } = useAuth();
   const categoryId = id as string;
   const [search, setSearch] = useState("");
@@ -146,29 +147,16 @@ export default function CategoryPage() {
   const filteredDocumentCount = category.pagination?.total ?? 0;
 
   return (
-    <InventoryQueryStateView
-      state={categoryState.state}
-      hasStaleData={categoryState.hasStaleData}
-      onRetry={() => void categoryQuery.refetch()}
-      loadingLabel="Loading documentation category…"
-    >
+    <div className="space-y-4">
+      <PageBackLink href="/dashboard/docs" label="Back to Knowledge Base" />
+      <InventoryQueryStateView
+        state={categoryState.state}
+        hasStaleData={categoryState.hasStaleData}
+        onRetry={() => void categoryQuery.refetch()}
+        loadingLabel="Loading documentation category…"
+      >
       <div className="w-full space-y-5 pb-12">
       <section className="relative overflow-hidden rounded-2xl border border-primary/20 bg-gradient-to-br from-sidebar-background to-sidebar-accent p-5 text-sidebar-foreground shadow-sm sm:p-6">
-        <nav
-          className="mb-3 flex items-center gap-2 text-[11px] font-semibold text-sidebar-foreground/60"
-          aria-label="Breadcrumb"
-        >
-          <button
-            type="button"
-            className="transition-colors hover:text-primary"
-            onClick={() => router.push("/dashboard/docs")}
-          >
-            Knowledge Base
-          </button>
-          <ChevronRight className="h-3 w-3" />
-          <span className="text-primary">{category.name}</span>
-        </nav>
-
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div className="min-w-0">
             <h2 className="mb-2 truncate text-2xl font-black tracking-tight sm:text-3xl">
@@ -438,6 +426,7 @@ export default function CategoryPage() {
         </main>
       </div>
       </div>
-    </InventoryQueryStateView>
+      </InventoryQueryStateView>
+    </div>
   );
 }

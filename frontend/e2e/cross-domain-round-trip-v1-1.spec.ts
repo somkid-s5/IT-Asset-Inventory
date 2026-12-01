@@ -191,7 +191,7 @@ async function editApplication(page: Page, values: {
   await dialog.getByLabel("Business Unit").fill(values.businessUnit);
   await dialog.getByLabel("Description").fill(values.description);
   await dialog.getByRole("button", { name: "Save application" }).click();
-  await expect(dialog).toBeHidden();
+  await expect(dialog).toHaveCount(0);
 }
 
 test.describe("Ticket 14 persistence-backed cross-domain round trip", () => {
@@ -221,6 +221,7 @@ test.describe("Ticket 14 persistence-backed cross-domain round trip", () => {
       vmId?: string;
     } = {};
     let originalVmOwnerValue: string | undefined;
+    let originalVmDescription: string | undefined;
 
     const updatedApplication = {
       name: `${names.application} Updated`,
@@ -294,6 +295,7 @@ test.describe("Ticket 14 persistence-backed cross-domain round trip", () => {
         })),
       };
       originalVmOwnerValue = vmDetail.owner;
+      originalVmDescription = vmDetail.description;
 
       const database = await responseJson<Database>(
         await page.request.post(apiPath("/databases"), {
@@ -474,7 +476,7 @@ test.describe("Ticket 14 persistence-backed cross-domain round trip", () => {
         .getByLabel("Responsible Party")
         .fill(`T14 Asset Operations ${runId}`);
       await assetDialog.getByRole("button", { name: "Save Changes" }).click();
-      await expect(assetDialog).toBeHidden();
+      await expect(assetDialog).toHaveCount(0);
       const assetAfterUi = await getJson<Asset>(page.request, `/assets/${asset.id}`);
       expect(assetAfterUi).toMatchObject({
         name: names.asset,
@@ -507,7 +509,7 @@ test.describe("Ticket 14 persistence-backed cross-domain round trip", () => {
         .getByLabel("Maintenance Window")
         .fill("Sun 02:00 - 04:00");
       await databaseDialog.getByRole("button", { name: "Save Changes" }).click();
-      await expect(databaseDialog).toBeHidden();
+      await expect(databaseDialog).toHaveCount(0);
       const databaseAfterUi = await getJson<Database>(page.request, `/databases/${database.id}`);
       expect(databaseAfterUi).toMatchObject({
         name: names.database,
@@ -540,14 +542,20 @@ test.describe("Ticket 14 persistence-backed cross-domain round trip", () => {
       await page.getByRole("button", { name: "Edit VM" }).click();
       const vmDialog = page.getByRole("dialog");
       await expect(vmDialog.getByRole("heading", { name: "Edit Virtual Machine" })).toBeVisible();
+      await expect(
+        vmDialog.getByText("Leave blank to keep the saved password.", {
+          exact: true,
+        }),
+      ).toBeVisible();
       if (originalVm.notes !== undefined) {
         await vmDialog.getByLabel("Operational Notes").fill(originalVm.notes);
       }
+      const updatedVmDescription = `T14 VM purpose ${runId}`;
       await vmDialog
         .getByLabel("Business Purpose / Description")
-        .fill(originalVm.description);
+        .fill(updatedVmDescription);
       await vmDialog.getByRole("button", { name: "Save Changes" }).click();
-      await expect(vmDialog).toBeHidden();
+      await expect(vmDialog).toHaveCount(0);
       const vmAfterUi = await getJson<Vm>(page.request, `/vm/inventory/${vm?.id}`);
       const vmProjectionExpectation = {
         systemName: vmDetail.systemName,
@@ -555,7 +563,7 @@ test.describe("Ticket 14 persistence-backed cross-domain round trip", () => {
         slaTier: originalVm.slaTier,
         serviceRole: originalVm.serviceRole,
         criticality: originalVm.criticality,
-        description: originalVm.description,
+        description: updatedVmDescription,
         tags: originalVm.tags,
         ...(originalVm.notes !== undefined ? { notes: originalVm.notes } : {}),
       };
@@ -586,6 +594,7 @@ test.describe("Ticket 14 persistence-backed cross-domain round trip", () => {
       await expect(assetQualityDialog).toBeVisible();
       await assetQualityDialog.getByLabel("Owner").fill(updatedAssetOwner);
       await assetQualityDialog.getByRole("button", { name: "Save Changes" }).click();
+      await expect(assetQualityDialog).toHaveCount(0);
       await page.goto("/dashboard/data-quality");
       await page.getByRole("button", { name: "Refresh quality checks" }).click();
       await expect(page.getByRole("link", { name: names.asset })).toHaveCount(0);
@@ -593,8 +602,10 @@ test.describe("Ticket 14 persistence-backed cross-domain round trip", () => {
       await page.goto("/dashboard/data-quality");
       await page.getByRole("link", { name: names.database }).click();
       await page.getByRole("button", { name: "Edit Database" }).click();
-      await page.getByRole("dialog").getByLabel("Backup Policy").fill(updatedBackupPolicy);
-      await page.getByRole("dialog").getByRole("button", { name: "Save Changes" }).click();
+      const databaseQualityDialog = page.getByRole("dialog");
+      await databaseQualityDialog.getByLabel("Backup Policy").fill(updatedBackupPolicy);
+      await databaseQualityDialog.getByRole("button", { name: "Save Changes" }).click();
+      await expect(databaseQualityDialog).toHaveCount(0);
       await page.goto("/dashboard/data-quality");
       await page.getByRole("button", { name: "Refresh quality checks" }).click();
       await expect(page.getByRole("link", { name: names.database })).toHaveCount(0);
@@ -602,8 +613,10 @@ test.describe("Ticket 14 persistence-backed cross-domain round trip", () => {
       await page.goto("/dashboard/data-quality");
       await page.getByRole("link", { name: vmDetail.name }).click();
       await page.getByRole("button", { name: "Edit VM" }).click();
-      await page.getByRole("dialog").getByLabel("Owner").fill(`T14 VM Operations ${runId}`);
-      await page.getByRole("dialog").getByRole("button", { name: "Save Changes" }).click();
+      const vmQualityDialog = page.getByRole("dialog");
+      await vmQualityDialog.getByLabel("Owner").fill(`T14 VM Operations ${runId}`);
+      await vmQualityDialog.getByRole("button", { name: "Save Changes" }).click();
+      await expect(vmQualityDialog).toHaveCount(0);
       await page.goto("/dashboard/data-quality");
       await page.getByRole("button", { name: "Refresh quality checks" }).click();
       await expect(page.getByRole("link", { name: vmDetail.name })).toHaveCount(0);
@@ -641,6 +654,7 @@ test.describe("Ticket 14 persistence-backed cross-domain round trip", () => {
       if (created.vmId) {
         await patchJson(page.request, `/vm/inventory/${created.vmId}`, {
           owner: originalVmOwnerValue ?? "",
+          ...(originalVmDescription !== undefined ? { description: originalVmDescription } : {}),
         }).catch(() => undefined);
       }
     }
@@ -652,23 +666,27 @@ test.describe("Ticket 14 viewer read-only matrix", () => {
 
   test("hides mutation and secret controls across every inventory domain", async ({ page }) => {
     await page.goto("/dashboard/applications?q=Treasury%20Registry");
-    const applicationRow = page.getByRole("row").filter({ hasText: "Treasury Registry" }).first();
+    const applicationRow = page.getByRole("article", { name: "Application Treasury Registry", exact: true });
     await expect(applicationRow).toBeVisible();
-    await expect(page.getByRole("button", { name: "Add application" })).toHaveCount(0);
-    await applicationRow.getByRole("link").first().click();
+    await expect(page.getByRole("button", { name: "New application" })).toHaveCount(0);
+    await applicationRow.getByRole("link", { name: "Treasury Registry", exact: true }).click();
     await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
 
     await page.goto("/dashboard/assets?q=app-prod-01");
     const assetRow = page.getByRole("row").filter({ hasText: "app-prod-01" }).first();
     await expect(assetRow).toBeVisible();
     await expect(page.getByRole("button", { name: "Add Asset" })).toHaveCount(0);
-    await expect(assetRow.getByRole("button", { name: "Edit Asset" })).toHaveCount(0);
+    await expect(assetRow.getByRole("button", { name: "Edit app-prod-01", exact: true })).toHaveCount(0);
 
     await page.goto("/dashboard/virtual-machines?q=vm-prod-01&view=ACTIVE");
-    const vmRow = page.getByRole("row").filter({ hasText: "vm-prod-01" }).first();
-    await expect(vmRow).toBeVisible();
+    const vmDetails = page
+      .getByRole("list", { name: "Active virtual machines" })
+      .getByRole("listitem")
+      .filter({ hasText: "vm-prod-01" })
+      .getByRole("button", { name: "Details", exact: true });
+    await expect(vmDetails).toBeVisible();
     await expect(page.getByRole("button", { name: "Add VM" })).toHaveCount(0);
-    await vmRow.getByRole("button", { name: "Details" }).click();
+    await vmDetails.click();
     await expect(page.getByRole("button", { name: "Edit VM" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Reveal password/ })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Copy password/ })).toHaveCount(0);

@@ -1,10 +1,9 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
-  OnModuleDestroy,
-  OnModuleInit,
 } from '@nestjs/common';
 import * as http from 'node:http';
 import * as https from 'node:https';
@@ -17,9 +16,10 @@ import {
   VmEnvironment,
   VmLifecycleState,
   VmPowerState,
+  VmSyncOutcome,
   AuditAction,
   VmSourceStatus,
-} from '@prisma/client';
+} from '../generated/prisma/client';
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -32,10 +32,16 @@ import { TestVmSourceConnectionDto } from './dto/test-vm-source-connection.dto';
 
 type VmSourceWithCounts = Prisma.VmVCenterSourceGetPayload<{
   include: {
-    discoveries: {
-      where: {
-        state: {
-          not: 'ARCHIVED';
+    _count: {
+      select: {
+        discoveries: {
+          where: {
+            state: { not: 'ARCHIVED' };
+            inventory: { is: null };
+          };
+        };
+        inventories: {
+          where: { lifecycleState: { not: 'ARCHIVED' } };
         };
       };
     };
@@ -44,6 +50,7 @@ type VmSourceWithCounts = Prisma.VmVCenterSourceGetPayload<{
 
 const VM_INVENTORY_INCLUDE = {
   source: true,
+  discovery: { select: { missingFields: true } },
   guestAccounts: true,
   componentLinks: {
     include: {
@@ -75,6 +82,19 @@ const VM_INVENTORY_INCLUDE = {
   },
 };
 
+const VCENTER_MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
+const VCENTER_TOTAL_DEADLINE_MS = 30_000;
+
+class VcenterSyncPersistenceError extends Error {
+  constructor(cause: unknown) {
+    super(
+      'The vCenter snapshot could not be committed; the previous inventory was kept.',
+      { cause },
+    );
+    this.name = 'VcenterSyncPersistenceError';
+  }
+}
+
 type VmInventoryWithRelations = Prisma.VmInventoryGetPayload<{
   include: typeof VM_INVENTORY_INCLUDE;
 }>;
@@ -100,6 +120,7 @@ const VM_INVENTORY_LIST_SELECT = {
   powerState: true,
   lifecycleState: true,
   discoveryState: true,
+  syncOutcome: true,
   syncState: true,
   owner: true,
   businessUnit: true,
@@ -111,6 +132,7 @@ const VM_INVENTORY_LIST_SELECT = {
   lastSyncAt: true,
   syncedFields: true,
   source: { select: { id: true, name: true, version: true } },
+  discovery: { select: { missingFields: true } },
   _count: { select: { guestAccounts: true, componentLinks: true } },
   updatedAt: true,
 } satisfies Prisma.VmInventorySelect;
@@ -138,6 +160,7 @@ const VM_DISCOVERY_LIST_SELECT = {
   networkLabel: true,
   powerState: true,
   state: true,
+  syncOutcome: true,
   completeness: true,
   missingFields: true,
   lastSeenAt: true,
@@ -228,6 +251,91 @@ type VcenterVmSummary = {
   memory_size_mib?: number;
 };
 
+type VcenterVmRecord = {
+  moid: string;
+  name: string;
+  cluster: string;
+  clusterResolution: string;
+  host: string;
+  hostResolution: string;
+  computerName: string | null;
+  guestOs: string;
+  primaryIp: string;
+  cpuCores: number;
+  memoryGb: number;
+  storageGb: number;
+  disks: Prisma.InputJsonValue;
+  networkLabel: string;
+  powerState: VmPowerState;
+  environment: VmEnvironment | undefined;
+  criticality: VmCriticality;
+  confirmedFields?: string[];
+  missingFields?: string[];
+};
+
+type VcenterFactUpdate = Partial<
+  Pick<
+    VcenterVmRecord,
+    | 'name'
+    | 'cluster'
+    | 'clusterResolution'
+    | 'host'
+    | 'hostResolution'
+    | 'computerName'
+    | 'guestOs'
+    | 'primaryIp'
+    | 'cpuCores'
+    | 'memoryGb'
+    | 'storageGb'
+    | 'disks'
+    | 'networkLabel'
+    | 'powerState'
+  >
+>;
+
+type VmSyncOutcomes = {
+  new: number;
+  changed: number;
+  unchanged: number;
+  missing: number;
+  returned: number;
+  incompleteDetails: number;
+};
+
+const EMPTY_VM_SYNC_OUTCOMES: VmSyncOutcomes = {
+  new: 0,
+  changed: 0,
+  unchanged: 0,
+  missing: 0,
+  returned: 0,
+  incompleteDetails: 0,
+};
+
+const VCENTER_FACT_FIELDS = [
+  'name',
+  'cluster',
+  'clusterResolution',
+  'host',
+  'hostResolution',
+  'computerName',
+  'guestOs',
+  'primaryIp',
+  'cpuCores',
+  'memoryGb',
+  'storageGb',
+  'disks',
+  'networkLabel',
+  'powerState',
+] as const;
+
+const VM_CURATION_MISSING_FIELDS = new Set([
+  'System Name',
+  'Environment',
+  'Service Role',
+  'Service Purpose',
+  'Guest Accounts',
+]);
+
 type VcenterVmDetail = {
   identity?: { name?: string };
   guest_OS?: string;
@@ -309,26 +417,14 @@ const MANAGED_FIELDS = [
 ];
 
 @Injectable()
-export class VmService implements OnModuleInit, OnModuleDestroy {
+export class VmService {
   private readonly logger = new Logger(VmService.name);
-  private autoSyncTimer: NodeJS.Timeout | null = null;
-  private autoSyncRunning = false;
+  private readonly syncsInFlight = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly credentialsService: CredentialsService,
   ) {}
-
-  onModuleInit() {
-    this.startAutoSyncWorker();
-  }
-
-  onModuleDestroy() {
-    if (this.autoSyncTimer) {
-      clearInterval(this.autoSyncTimer);
-      this.autoSyncTimer = null;
-    }
-  }
 
   private ensureSeedData() {
     return;
@@ -383,86 +479,6 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
     }
 
     return amount;
-  }
-
-  private parseSyncIntervalMs(syncIntervalMinutes?: number | null) {
-    return (syncIntervalMinutes || 15) * 60 * 1000;
-  }
-
-  private shouldAutoSyncSource(source: VmVCenterSource, now: Date) {
-    if (source.status === VmSourceStatus.ARCHIVED) {
-      return false;
-    }
-    if (!source.lastSyncAt) {
-      return true;
-    }
-
-    const intervalMs = this.parseSyncIntervalMs(source.syncInterval);
-    const elapsedMs = now.getTime() - source.lastSyncAt.getTime();
-
-    return elapsedMs >= intervalMs;
-  }
-
-  private startAutoSyncWorker() {
-    if (this.autoSyncTimer) {
-      return;
-    }
-
-    this.autoSyncTimer = setInterval(() => {
-      void this.runAutoSyncCycle();
-    }, 60 * 1000);
-
-    void this.runAutoSyncCycle();
-  }
-
-  private async runAutoSyncCycle() {
-    if (this.autoSyncRunning) {
-      return;
-    }
-
-    this.autoSyncRunning = true;
-
-    try {
-      const sources = await this.prisma.vmVCenterSource.findMany({
-        orderBy: { createdAt: 'asc' },
-      });
-      const now = new Date();
-      const dueSources = sources.filter((source) =>
-        this.shouldAutoSyncSource(source, now),
-      );
-
-      for (const source of dueSources) {
-        try {
-          this.logger.log(
-            `Auto-syncing source ${source.name} (${source.syncInterval})`,
-          );
-          await this.syncSourceData(source);
-        } catch (error) {
-          const connectionError = this.getHumanConnectionError(error);
-
-          try {
-            await this.prisma.vmVCenterSource.update({
-              where: { id: source.id },
-              data: {
-                status: VmSourceStatus.CONNECTION_FAILED,
-              },
-            });
-          } catch {
-            this.logger.error(
-              'Failed to update source status after sync failure',
-            );
-          }
-
-          this.logger.warn(
-            `Auto-sync failed for source ${source.name}: ${connectionError.message}${connectionError.detail ? ` - ${connectionError.detail}` : ''}`,
-          );
-        }
-      }
-    } catch (error) {
-      this.logger.error('VM Auto-sync cycle failed', error);
-    } finally {
-      this.autoSyncRunning = false;
-    }
   }
 
   private parseTags(tags?: string) {
@@ -530,6 +546,91 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
     return evaluateVmDiscoveryCompleteness(input);
   }
 
+  private mergeDiscoveryMissingFields(
+    qualityMissingFields: string[],
+    storedMissingFields: string[] | null | undefined,
+  ) {
+    const technicalMissingFields = (storedMissingFields ?? []).filter(
+      (field) => !VM_CURATION_MISSING_FIELDS.has(field),
+    );
+    return Array.from(
+      new Set([...qualityMissingFields, ...technicalMissingFields]),
+    );
+  }
+
+  private sourceMissingFields(missingFields: string[] | null | undefined) {
+    return (missingFields ?? []).filter(
+      (field) => !VM_CURATION_MISSING_FIELDS.has(field),
+    );
+  }
+
+  private confirmedVcenterFacts(record: VcenterVmRecord): VcenterFactUpdate {
+    const confirmedFields = new Set(
+      record.confirmedFields ?? [...VCENTER_FACT_FIELDS],
+    );
+    const facts: VcenterFactUpdate = {};
+    for (const field of VCENTER_FACT_FIELDS) {
+      if (confirmedFields.has(field)) {
+        Object.assign(facts, { [field]: record[field] });
+      }
+    }
+    return facts;
+  }
+
+  private determineSyncOutcome(
+    existingDiscovery: {
+      state?: VmDiscoveryState;
+      syncOutcome?: VmSyncOutcome | null;
+    } | null,
+    existingInventory: {
+      lifecycleState?: VmLifecycleState;
+      lifecycleStateBeforeMissing?: VmLifecycleState | null;
+      syncState?: string;
+    } | null,
+    record: VcenterVmRecord,
+  ): VmSyncOutcome {
+    const returned =
+      existingDiscovery?.syncOutcome === VmSyncOutcome.MISSING ||
+      existingInventory?.lifecycleState ===
+        VmLifecycleState.DELETED_IN_VCENTER ||
+      existingInventory?.lifecycleStateBeforeMissing != null ||
+      existingInventory?.syncState === 'Missing from source';
+    if (returned) return VmSyncOutcome.RETURNED;
+    if (!existingDiscovery) return VmSyncOutcome.NEW;
+
+    const existing = existingDiscovery as Record<string, unknown>;
+    const fields = record.confirmedFields ?? [...VCENTER_FACT_FIELDS];
+    const hasChanged = fields.some((field) => {
+      const current = existing[field];
+      const incoming = record[field as keyof VcenterVmRecord];
+      return JSON.stringify(current) !== JSON.stringify(incoming);
+    });
+    return hasChanged ? VmSyncOutcome.CHANGED : VmSyncOutcome.UNCHANGED;
+  }
+
+  private incrementSyncOutcome(
+    outcomes: VmSyncOutcomes,
+    outcome: VmSyncOutcome,
+  ) {
+    switch (outcome) {
+      case VmSyncOutcome.NEW:
+        outcomes.new += 1;
+        break;
+      case VmSyncOutcome.CHANGED:
+        outcomes.changed += 1;
+        break;
+      case VmSyncOutcome.UNCHANGED:
+        outcomes.unchanged += 1;
+        break;
+      case VmSyncOutcome.MISSING:
+        outcomes.missing += 1;
+        break;
+      case VmSyncOutcome.RETURNED:
+        outcomes.returned += 1;
+        break;
+    }
+  }
+
   private mapSource(source: VmSourceWithCounts) {
     return {
       id: source.id,
@@ -537,10 +638,11 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
       version: source.version,
       endpoint: source.endpoint,
       hasCredential: Boolean(source.encryptedPassword),
-      vmCount: source.discoveries.length,
+      vmCount: source._count.discoveries + source._count.inventories,
       status: source.status,
       syncInterval: source.syncInterval,
-      lastSyncAt: this.toRelativeTime(source.lastSyncAt),
+      lastSyncAt: source.lastSyncAt?.toISOString() ?? null,
+      lastSyncError: source.lastSyncError,
       notes: source.notes,
     };
   }
@@ -577,9 +679,15 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
       state:
         discovery.state === VmDiscoveryState.ARCHIVED
           ? VmDiscoveryState.ARCHIVED
-          : quality.state,
+          : discovery.state === VmDiscoveryState.DRIFTED
+            ? VmDiscoveryState.DRIFTED
+            : quality.state,
+      lastSyncOutcome: discovery.syncOutcome,
       completeness: quality.completeness,
-      missingFields: quality.missingFields,
+      missingFields: Array.from(
+        new Set([...quality.missingFields, ...discovery.missingFields]),
+      ),
+      sourceMissingFields: this.sourceMissingFields(discovery.missingFields),
       quality,
       lastSeen: this.toRelativeTime(discovery.lastSeenAt),
       tags: discovery.tags,
@@ -640,6 +748,10 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
       powerState: inventory.powerState,
       lifecycleState: inventory.lifecycleState,
       discoveryState: inventory.discoveryState,
+      lastSyncOutcome: inventory.syncOutcome,
+      sourceMissingFields: this.sourceMissingFields(
+        inventory.discovery?.missingFields,
+      ),
       syncState: inventory.syncState,
       owner: inventory.owner,
       businessUnit: inventory.businessUnit,
@@ -715,9 +827,15 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
       state:
         discovery.state === VmDiscoveryState.ARCHIVED
           ? VmDiscoveryState.ARCHIVED
-          : quality.state,
+          : discovery.state === VmDiscoveryState.DRIFTED
+            ? VmDiscoveryState.DRIFTED
+            : quality.state,
+      lastSyncOutcome: discovery.syncOutcome,
       completeness: quality.completeness,
-      missingFields: quality.missingFields,
+      missingFields: Array.from(
+        new Set([...quality.missingFields, ...discovery.missingFields]),
+      ),
+      sourceMissingFields: this.sourceMissingFields(discovery.missingFields),
       quality,
       lastSeen: this.toRelativeTime(discovery.lastSeenAt),
       tags: discovery.tags,
@@ -771,6 +889,10 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
       powerState: inventory.powerState,
       lifecycleState: inventory.lifecycleState,
       discoveryState: inventory.discoveryState,
+      lastSyncOutcome: inventory.syncOutcome,
+      sourceMissingFields: this.sourceMissingFields(
+        inventory.discovery?.missingFields,
+      ),
       syncState: inventory.syncState,
       owner: inventory.owner,
       businessUnit: inventory.businessUnit,
@@ -955,9 +1077,31 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
         },
         (response) => {
           const chunks: Buffer[] = [];
+          let receivedBytes = 0;
+          const declaredLength = Number(
+            response.headers['content-length'] ?? 0,
+          );
+          if (declaredLength > VCENTER_MAX_RESPONSE_BYTES) {
+            request.destroy(
+              new Error(
+                `vCenter response exceeds the ${VCENTER_MAX_RESPONSE_BYTES}-byte limit.`,
+              ),
+            );
+            return;
+          }
 
           response.on('data', (chunk: Buffer | string) => {
-            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            receivedBytes += buffer.length;
+            if (receivedBytes > VCENTER_MAX_RESPONSE_BYTES) {
+              request.destroy(
+                new Error(
+                  `vCenter response exceeds the ${VCENTER_MAX_RESPONSE_BYTES}-byte limit.`,
+                ),
+              );
+              return;
+            }
+            chunks.push(buffer);
           });
 
           response.on('end', () => {
@@ -984,17 +1128,32 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
       request.setTimeout(timeoutMs, () => {
         request.destroy(new Error(`Timed out after ${timeoutMs}ms`));
       });
+      const deadline = setTimeout(() => {
+        request.destroy(
+          new Error(
+            `vCenter response exceeded the ${VCENTER_TOTAL_DEADLINE_MS}ms total deadline.`,
+          ),
+        );
+      }, VCENTER_TOTAL_DEADLINE_MS);
+      deadline.unref();
+      request.on('close', () => clearTimeout(deadline));
       request.on('error', reject);
       request.end();
     });
   }
 
-  private extractVcenterPayload<T>(data: T | { value?: T } | null) {
-    if (data && typeof data === 'object' && 'value' in data) {
-      return (data as { value?: T }).value ?? null;
+  private extractVcenterPayload<T>(data: T | { value?: T } | null): T | null {
+    if (this.isVcenterEnvelope<T>(data)) {
+      return data.value ?? null;
     }
 
-    return data as T | null;
+    return data;
+  }
+
+  private isVcenterEnvelope<T>(
+    data: T | { value?: T } | null,
+  ): data is { value?: T } {
+    return typeof data === 'object' && data !== null && 'value' in data;
   }
 
   private buildBasicAuthHeader(username: string, password: string) {
@@ -1158,11 +1317,11 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async getVcenterVersion(session: VcenterSession) {
-    const versionInfo =
-      (await this.requestVcenterResource<VcenterApplianceVersion>(session, [
+    const versionInfo: VcenterApplianceVersion | null =
+      await this.requestVcenterResource<VcenterApplianceVersion>(session, [
         '/rest/appliance/system/version',
         '/api/appliance/system/version',
-      ]).catch((error) => {
+      ]).catch((error): VcenterApplianceVersion | null => {
         const message = error instanceof Error ? error.message : '';
         if (
           message.toLowerCase().includes('not authorized') ||
@@ -1174,10 +1333,10 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
         }
 
         return null;
-      })) ?? null;
+      });
 
     const version = versionInfo?.version?.trim();
-    const buildValue = versionInfo as VcenterApplianceVersion | null;
+    const buildValue = versionInfo;
     const build =
       typeof buildValue?.build === 'string'
         ? buildValue.build.trim()
@@ -1355,11 +1514,31 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
     const fallbackCluster =
       clusters.length === 1 ? (clusters[0]?.name ?? '--') : '--';
 
-    const summaries =
-      (await this.requestVcenterResource<VcenterVmSummary[]>(session, [
-        '/api/vcenter/vm',
-        '/rest/vcenter/vm',
-      ])) ?? [];
+    const summaries = await this.requestVcenterResource<VcenterVmSummary[]>(
+      session,
+      ['/api/vcenter/vm', '/rest/vcenter/vm'],
+    );
+    if (
+      !Array.isArray(summaries) ||
+      summaries.some(
+        (summary) =>
+          !summary ||
+          typeof summary.vm !== 'string' ||
+          !summary.vm.trim() ||
+          typeof summary.name !== 'string' ||
+          !summary.name.trim(),
+      )
+    ) {
+      throw new Error(
+        'vCenter VM inventory response was invalid; synchronization was cancelled.',
+      );
+    }
+    const moids = summaries.map((summary) => summary.vm.trim());
+    if (new Set(moids).size !== moids.length) {
+      throw new Error(
+        'vCenter VM inventory response contains a duplicate MoID; synchronization was cancelled.',
+      );
+    }
 
     const records = await Promise.all(
       summaries.map(async (summary) => {
@@ -1382,51 +1561,129 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
         // only as a display suggestion in the UI is intentionally avoided.
         const environment = undefined;
 
+        const detailCluster =
+          this.sanitizeText(detail?.cluster_name) ??
+          this.sanitizeText(detail?.cluster);
+        const detailHost =
+          this.sanitizeText(detail?.host_name) ??
+          this.sanitizeText(detail?.host);
+        const confirmedCluster =
+          detailCluster && detailCluster !== '--' ? detailCluster : null;
+        const confirmedHost =
+          detailHost && detailHost !== '--' ? detailHost : null;
+        const clusterValue =
+          confirmedCluster ?? (fallbackCluster !== '--' ? fallbackCluster : '--');
+        const hostValue =
+          confirmedHost ?? (fallbackHost !== '--' ? fallbackHost : '--');
+        const computerName =
+          this.sanitizeText(guestIdentity?.host_name) ??
+          this.sanitizeText(guestIdentity?.name);
+        const guestOs =
+          this.sanitizeText(guestIdentity?.full_name?.localized) ??
+          this.sanitizeText(guestIdentity?.full_name?.default_message) ??
+          this.sanitizeText(detail?.guest_os) ??
+          this.sanitizeText(detail?.guest_OS);
+        const primaryIp = this.sanitizeText(guestIdentity?.ip_address);
+        const cpuCores = [
+          detail?.cpu?.count,
+          detail?.hardware?.cpu?.count,
+          summary.cpu_count,
+        ].find(
+          (value): value is number =>
+            typeof value === 'number' && Number.isFinite(value) && value > 0,
+        );
+        const memoryMiB = [
+          detail?.memory?.size_MiB,
+          detail?.memory?.size_mib,
+          detail?.hardware?.memory?.size_MiB,
+          detail?.hardware?.memory?.size_mib,
+          summary.memory_size_mib,
+        ].find(
+          (value): value is number =>
+            typeof value === 'number' && Number.isFinite(value) && value > 0,
+        );
+        const rawDiskDetails = detail?.hardware?.disks ?? detail?.disks;
+        const hasDiskDetails = Boolean(
+          Array.isArray(rawDiskDetails) ||
+            (typeof rawDiskDetails === 'object' && rawDiskDetails !== null),
+        );
+        const networkLabel =
+          (detail ? this.extractNetworkLabel(detail) : '--').trim() || '--';
+        const rawPowerState =
+          this.sanitizeText(detail?.power_state) ??
+          this.sanitizeText(summary.power_state) ??
+          undefined;
+        const confirmedFields = ['name'];
+        const missingFields: string[] = [];
+
+        if (clusterValue !== '--') {
+          confirmedFields.push('cluster', 'clusterResolution');
+        } else {
+          missingFields.push('cluster');
+        }
+        if (hostValue !== '--') {
+          confirmedFields.push('host', 'hostResolution');
+        } else {
+          missingFields.push('host');
+        }
+        if (computerName) confirmedFields.push('computerName');
+        else missingFields.push('computerName');
+        if (guestOs && guestOs !== '--') confirmedFields.push('guestOs');
+        else missingFields.push('guestOs');
+        if (primaryIp) confirmedFields.push('primaryIp');
+        else missingFields.push('primaryIp');
+        if (typeof cpuCores === 'number' && cpuCores > 0) {
+          confirmedFields.push('cpuCores');
+        } else {
+          missingFields.push('cpuCores');
+        }
+        if (typeof memoryMiB === 'number' && memoryMiB > 0) {
+          confirmedFields.push('memoryGb');
+        } else {
+          missingFields.push('memoryGb');
+        }
+        if (hasDiskDetails) {
+          confirmedFields.push('storageGb', 'disks');
+        } else {
+          missingFields.push('storageGb', 'disks');
+        }
+        if (networkLabel !== '--') confirmedFields.push('networkLabel');
+        else missingFields.push('networkLabel');
+        if (rawPowerState) confirmedFields.push('powerState');
+        else missingFields.push('powerState');
+
         return {
           moid: summary.vm,
-          name: summary.name,
-          cluster: detail?.cluster_name ?? detail?.cluster ?? fallbackCluster,
-          clusterResolution:
-            detail?.cluster_name || detail?.cluster
-              ? 'DIRECT_VM'
-              : fallbackCluster !== '--'
-                ? 'SOURCE_SINGLE_CLUSTER'
-                : 'UNKNOWN',
-          host: detail?.host_name ?? detail?.host ?? fallbackHost,
-          hostResolution:
-            detail?.host_name || detail?.host
-              ? 'DIRECT_VM'
-              : fallbackHost !== '--'
-                ? 'SOURCE_SINGLE_HOST'
-                : 'UNKNOWN',
-          computerName:
-            this.sanitizeText(
-              guestIdentity?.host_name ?? guestIdentity?.name,
-            ) ?? undefined,
-          guestOs:
-            guestIdentity?.full_name?.localized ??
-            guestIdentity?.full_name?.default_message ??
-            detail?.guest_os ??
-            detail?.guest_OS ??
-            '--',
-          primaryIp: guestIdentity?.ip_address ?? '--',
-          cpuCores:
-            detail?.cpu?.count ??
-            detail?.hardware?.cpu?.count ??
-            summary.cpu_count ??
-            1,
-          memoryGb: detail
-            ? this.extractMemoryGb(detail, summary)
-            : Math.max(1, Math.round((summary.memory_size_mib ?? 0) / 1024)),
+          name: summary.name.trim(),
+          cluster: clusterValue,
+          clusterResolution: confirmedCluster
+            ? 'DIRECT_VM'
+            : fallbackCluster !== '--'
+              ? 'SOURCE_SINGLE_CLUSTER'
+              : 'UNKNOWN',
+          host: hostValue,
+          hostResolution: confirmedHost
+            ? 'DIRECT_VM'
+            : fallbackHost !== '--'
+              ? 'SOURCE_SINGLE_HOST'
+              : 'UNKNOWN',
+          computerName: computerName ?? null,
+          guestOs: guestOs ?? '--',
+          primaryIp: primaryIp ?? '--',
+          cpuCores: cpuCores ?? 1,
+          memoryGb:
+            typeof memoryMiB === 'number' && memoryMiB > 0
+              ? Math.max(1, Math.round(memoryMiB / 1024))
+              : 1,
           storageGb,
           disks,
-          networkLabel: detail ? this.extractNetworkLabel(detail) : '--',
-          powerState: this.mapPowerState(
-            detail?.power_state ?? summary.power_state,
-          ),
+          networkLabel,
+          powerState: this.mapPowerState(rawPowerState),
           environment,
           criticality: VmCriticality.STANDARD,
-        };
+          confirmedFields,
+          missingFields,
+        } satisfies VcenterVmRecord;
       }),
     );
 
@@ -1437,195 +1694,346 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  private async syncSourceData(source: VmVCenterSource) {
-    const startedAt = new Date();
-    const { records, version } = await this.fetchSourceInventory(source);
-    const seenMoids = new Set(records.map((record) => record.moid));
+  private async syncSourceData(sourceId: string, actorUserId?: string) {
+    if (this.syncsInFlight.has(sourceId)) {
+      throw new ConflictException(
+        'A synchronization for this vCenter source is already in progress.',
+      );
+    }
 
-    await this.prisma.$transaction(async (tx) => {
-      for (const record of records) {
-        const existingDiscovery = await tx.vmDiscovery.findFirst({
-          where: { sourceId: source.id, moid: record.moid },
-          include: { guestAccounts: true },
-        });
+    this.syncsInFlight.add(sourceId);
+    try {
+      return await this.performSourceSync(sourceId, actorUserId);
+    } finally {
+      this.syncsInFlight.delete(sourceId);
+    }
+  }
 
-        const discoveryGuestAccountCount =
-          existingDiscovery?.guestAccountsCount ?? 0;
-        const completeness = this.computeCompleteness({
-          systemName: existingDiscovery?.systemName,
-          environment: existingDiscovery?.environment ?? record.environment,
-          serviceRole: existingDiscovery?.serviceRole,
-          description: existingDiscovery?.description,
-          guestAccountsCount: discoveryGuestAccountCount,
-        });
-
-        await tx.vmDiscovery.upsert({
-          where: { sourceId_moid: { sourceId: source.id, moid: record.moid } },
-          create: {
-            name: record.name,
-            moid: record.moid,
-            sourceId: source.id,
-            cluster: record.cluster,
-            clusterResolution: record.clusterResolution,
-            host: record.host,
-            hostResolution: record.hostResolution,
-            computerName: record.computerName,
-            guestOs: record.guestOs,
-            primaryIp: record.primaryIp,
-            cpuCores: record.cpuCores,
-            memoryGb: record.memoryGb,
-            storageGb: record.storageGb,
-            disks: record.disks,
-            networkLabel: record.networkLabel,
-            powerState: record.powerState,
-            state: completeness.state,
-            completeness: completeness.completeness,
-            missingFields: completeness.missingFields,
-            lastSeenAt: startedAt,
-            tags: [],
-            guestAccountsCount: 0,
-            suggestedEnvironment: record.environment,
-            suggestedCriticality: record.criticality,
-            notes: 'Imported from vCenter sync.',
-          },
-          update: {
-            sourceId: source.id,
-            name: record.name,
-            cluster: record.cluster,
-            clusterResolution: record.clusterResolution,
-            host: record.host,
-            hostResolution: record.hostResolution,
-            computerName: record.computerName,
-            guestOs: record.guestOs,
-            primaryIp: record.primaryIp,
-            cpuCores: record.cpuCores,
-            memoryGb: record.memoryGb,
-            storageGb: record.storageGb,
-            disks: record.disks,
-            networkLabel: record.networkLabel,
-            powerState: record.powerState,
-            lastSeenAt: startedAt,
-            suggestedEnvironment: record.environment,
-            suggestedCriticality: record.criticality,
-            completeness: completeness.completeness,
-            missingFields: completeness.missingFields,
-            state:
-              existingDiscovery?.state === VmDiscoveryState.ARCHIVED
-                ? VmDiscoveryState.ARCHIVED
-                : completeness.state,
-          },
-        });
-
-        const rec = record as {
-          name: string;
-          cluster: string;
-          clusterResolution: string;
-          host: string;
-          hostResolution: string;
-          computerName: string | null;
-          guestOs: string;
-          primaryIp: string;
-          cpuCores: number;
-          memoryGb: number;
-          storageGb: number;
-          disks: Prisma.InputJsonValue;
-          networkLabel: string;
-          powerState: VmPowerState;
-          moid: string;
-        };
-
-        const updateData: Prisma.VmInventoryUpdateInput = {
-          name: rec.name,
-          cluster: rec.cluster,
-          clusterResolution: rec.clusterResolution,
-          host: rec.host,
-          hostResolution: rec.hostResolution,
-          computerName: rec.computerName,
-          guestOs: rec.guestOs,
-          primaryIp: rec.primaryIp,
-          cpuCores: rec.cpuCores,
-          memoryGb: rec.memoryGb,
-          storageGb: rec.storageGb,
-          disks: rec.disks,
-          networkLabel: rec.networkLabel,
-          powerState: rec.powerState,
-          lastSyncAt: startedAt,
-          syncState: 'Synced',
-        };
-
-        await tx.vmInventory.updateMany({
-          where: {
-            moid: rec.moid,
-            sourceId: source.id,
-            lifecycleState: {
-              not: VmLifecycleState.ARCHIVED,
-            },
-          },
-          data: updateData,
-        });
-      }
-
-      await tx.vmDiscovery.updateMany({
-        where: {
-          sourceId: source.id,
-          state: {
-            not: VmDiscoveryState.ARCHIVED,
-          },
-          moid: {
-            notIn: Array.from(seenMoids),
-          },
-        },
-        data: {
-          state: VmDiscoveryState.DRIFTED,
-        },
+  private async performSourceSync(sourceId: string, actorUserId?: string) {
+    const claimedSource = await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.vmVCenterSource.updateMany({
+        where: { id: sourceId, status: { not: VmSourceStatus.ARCHIVED } },
+        data: { syncGeneration: { increment: 1 } },
       });
-
-      await tx.vmInventory.updateMany({
-        where: {
-          sourceId: source.id,
-          lifecycleState: {
-            notIn: [
-              VmLifecycleState.ARCHIVED,
-              VmLifecycleState.DELETED_IN_VCENTER,
-            ],
-          },
-          moid: {
-            notIn: Array.from(seenMoids),
-          },
-        },
-        data: {
-          lifecycleState: VmLifecycleState.DELETED_IN_VCENTER,
-          syncState: 'Missing from source',
-          lastSyncAt: startedAt,
-        },
-      });
-
-      await tx.vmVCenterSource.update({
-        where: { id: source.id },
-        data: {
-          version,
-          status: VmSourceStatus.HEALTHY,
-          lastSyncAt: startedAt,
-        },
-      });
+      if (claimed.count !== 1) return null;
+      return tx.vmVCenterSource.findUnique({ where: { id: sourceId } });
     });
+    if (!claimedSource) {
+      const exists = await this.prisma.vmVCenterSource.findUnique({
+        where: { id: sourceId },
+        select: { id: true },
+      });
+      if (!exists)
+        throw new NotFoundException(`VM source ${sourceId} not found`);
+      throw new BadRequestException(
+        'Archived vCenter sources cannot be synchronized. Restore the source first.',
+      );
+    }
+
+    const startedAt = new Date();
+    let snapshot: Awaited<ReturnType<VmService['fetchSourceInventory']>>;
+    try {
+      snapshot = await this.fetchSourceInventory(claimedSource);
+    } catch (error) {
+      await this.prisma.vmVCenterSource.updateMany({
+        where: {
+          id: sourceId,
+          syncGeneration: claimedSource.syncGeneration,
+          status: { not: VmSourceStatus.ARCHIVED },
+        },
+        data: {
+          status: VmSourceStatus.CONNECTION_FAILED,
+          lastSyncError: this.getHumanConnectionError(error).detail.slice(
+            0,
+            500,
+          ),
+        },
+      });
+      throw error;
+    }
+    const { records, version } = snapshot;
+    const seenMoids = new Set(records.map((record) => record.moid));
+    const outcomes: VmSyncOutcomes = { ...EMPTY_VM_SYNC_OUTCOMES };
+
+    let applied: boolean;
+    try {
+      applied = await this.prisma.$transaction(async (tx) => {
+        const sourceClaim = await tx.vmVCenterSource.updateMany({
+          where: {
+            id: sourceId,
+            syncGeneration: claimedSource.syncGeneration,
+            status: { not: VmSourceStatus.ARCHIVED },
+          },
+          data: {
+            version,
+            status: VmSourceStatus.HEALTHY,
+            lastSyncAt: startedAt,
+            lastSyncError: null,
+          },
+        });
+        if (sourceClaim.count !== 1) return false;
+
+        for (const record of records) {
+          const existingDiscovery = await tx.vmDiscovery.findFirst({
+            where: { sourceId, moid: record.moid },
+            include: { guestAccounts: true },
+          });
+          const existingInventory = await tx.vmInventory.findFirst({
+            where: { sourceId, moid: record.moid },
+            select: {
+              id: true,
+              lifecycleState: true,
+              lifecycleStateBeforeMissing: true,
+              lifecycleStateBeforeArchive: true,
+              syncState: true,
+            },
+          });
+
+          const outcome = this.determineSyncOutcome(
+            existingDiscovery,
+            existingInventory,
+            record,
+          );
+          this.incrementSyncOutcome(outcomes, outcome);
+          if ((record.missingFields?.length ?? 0) > 0) {
+            outcomes.incompleteDetails += 1;
+          }
+
+          const discoveryGuestAccountCount =
+            existingDiscovery?.guestAccountsCount ?? 0;
+          const completeness = this.computeCompleteness({
+            systemName: existingDiscovery?.systemName,
+            environment: existingDiscovery?.environment ?? record.environment,
+            serviceRole: existingDiscovery?.serviceRole,
+            description: existingDiscovery?.description,
+            guestAccountsCount: discoveryGuestAccountCount,
+          });
+          const technicalMissingFields = record.missingFields ?? [];
+          const missingFields = Array.from(
+            new Set([...completeness.missingFields, ...technicalMissingFields]),
+          );
+          const facts = this.confirmedVcenterFacts(record);
+
+          await tx.vmDiscovery.upsert({
+            where: { sourceId_moid: { sourceId, moid: record.moid } },
+            create: {
+              name: record.name,
+              moid: record.moid,
+              sourceId,
+              cluster: record.cluster,
+              clusterResolution: record.clusterResolution,
+              host: record.host,
+              hostResolution: record.hostResolution,
+              computerName: record.computerName,
+              guestOs: record.guestOs,
+              primaryIp: record.primaryIp,
+              cpuCores: record.cpuCores,
+              memoryGb: record.memoryGb,
+              storageGb: record.storageGb,
+              disks: record.disks,
+              networkLabel: record.networkLabel,
+              powerState: record.powerState,
+              state: completeness.state,
+              completeness: completeness.completeness,
+              missingFields,
+              lastSeenAt: startedAt,
+              syncOutcome: outcome,
+              tags: [],
+              guestAccountsCount: 0,
+              suggestedEnvironment: record.environment,
+              suggestedCriticality: record.criticality,
+              notes: 'Imported from vCenter sync.',
+            },
+            update: {
+              sourceId,
+              ...facts,
+              lastSeenAt: startedAt,
+              suggestedEnvironment: record.environment,
+              suggestedCriticality: record.criticality,
+              completeness: completeness.completeness,
+              missingFields,
+              syncOutcome: outcome,
+              state:
+                existingDiscovery?.state === VmDiscoveryState.ARCHIVED
+                  ? VmDiscoveryState.ARCHIVED
+                  : completeness.state,
+            },
+          });
+
+          if (existingInventory) {
+            const wasMissing =
+              existingInventory.lifecycleState ===
+                VmLifecycleState.DELETED_IN_VCENTER ||
+              existingInventory.lifecycleStateBeforeMissing != null ||
+              existingInventory.syncState === 'Missing from source';
+            if (
+              existingInventory.lifecycleState === VmLifecycleState.ARCHIVED
+            ) {
+              const restoredLifecycle =
+                existingInventory.lifecycleStateBeforeMissing ??
+                VmLifecycleState.ACTIVE;
+              await tx.vmInventory.update({
+                where: { id: existingInventory.id },
+                data: {
+                  syncOutcome: outcome,
+                  ...(wasMissing
+                    ? {
+                        syncState: 'Synced',
+                        lifecycleStateBeforeArchive: restoredLifecycle,
+                        lifecycleStateBeforeMissing: null,
+                      }
+                    : {}),
+                },
+              });
+            } else {
+              await tx.vmInventory.update({
+                where: { id: existingInventory.id },
+                data: {
+                  ...facts,
+                  syncOutcome: outcome,
+                  lastSyncAt: startedAt,
+                  syncState: 'Synced',
+                  ...(wasMissing
+                    ? {
+                        lifecycleState:
+                          existingInventory.lifecycleStateBeforeMissing ??
+                          VmLifecycleState.ACTIVE,
+                        lifecycleStateBeforeMissing: null,
+                      }
+                    : {}),
+                },
+              });
+            }
+          }
+        }
+
+        const notSeen = seenMoids.size
+          ? { moid: { notIn: Array.from(seenMoids) } }
+          : {};
+        const missingDiscoveries = await tx.vmDiscovery.findMany({
+          where: {
+            sourceId,
+            ...notSeen,
+          },
+          select: { moid: true },
+        });
+        await tx.vmDiscovery.updateMany({
+          where: {
+            sourceId,
+            state: { not: VmDiscoveryState.ARCHIVED },
+            ...notSeen,
+          },
+          data: {
+            state: VmDiscoveryState.DRIFTED,
+            syncOutcome: VmSyncOutcome.MISSING,
+          },
+        });
+        await tx.vmDiscovery.updateMany({
+          where: {
+            sourceId,
+            state: VmDiscoveryState.ARCHIVED,
+            ...notSeen,
+          },
+          data: { syncOutcome: VmSyncOutcome.MISSING },
+        });
+
+        const missingInventories = await tx.vmInventory.findMany({
+          where: {
+            sourceId,
+            ...notSeen,
+          },
+          select: {
+            id: true,
+            moid: true,
+            lifecycleState: true,
+            lifecycleStateBeforeMissing: true,
+            lifecycleStateBeforeArchive: true,
+          },
+        });
+        for (const inventory of missingInventories) {
+          const wasArchived =
+            inventory.lifecycleState === VmLifecycleState.ARCHIVED;
+          const wasAlreadyMissing =
+            inventory.lifecycleState === VmLifecycleState.DELETED_IN_VCENTER;
+          await tx.vmInventory.update({
+            where: { id: inventory.id },
+            data: {
+              ...(!wasArchived
+                ? { lifecycleState: VmLifecycleState.DELETED_IN_VCENTER }
+                : {}),
+              ...(!wasArchived &&
+              !wasAlreadyMissing &&
+              inventory.lifecycleStateBeforeMissing == null
+                ? { lifecycleStateBeforeMissing: inventory.lifecycleState }
+                : wasArchived
+                  ? {
+                      lifecycleStateBeforeMissing:
+                        inventory.lifecycleStateBeforeMissing ??
+                        inventory.lifecycleStateBeforeArchive ??
+                        VmLifecycleState.ACTIVE,
+                    }
+                  : {}),
+              syncOutcome: VmSyncOutcome.MISSING,
+              syncState: 'Missing from source',
+            },
+          });
+        }
+
+        const missingMoids = new Set([
+          ...missingDiscoveries.map(({ moid }) => moid),
+          ...missingInventories.map(({ moid }) => moid),
+        ]);
+        outcomes.missing = missingMoids.size;
+
+        if (actorUserId) {
+          await tx.auditLog.create({
+            data: {
+              userId: actorUserId,
+              action: AuditAction.VCENTER_SYNC,
+              targetId: sourceId,
+              details: `Manual sync of vCenter source: ${claimedSource.name}. Discovered ${records.length} VMs (${outcomes.new} new, ${outcomes.changed} changed, ${outcomes.unchanged} unchanged, ${outcomes.missing} missing, ${outcomes.returned} returned).`,
+            },
+          });
+        }
+        return true;
+      });
+    } catch (error) {
+      throw new VcenterSyncPersistenceError(error);
+    }
+
+    if (!applied) {
+      return {
+        success: false,
+        stale: true,
+        message:
+          'This sync result was discarded because a newer source change or sync started first.',
+        discoveredCount: 0,
+        outcomes: { ...EMPTY_VM_SYNC_OUTCOMES },
+      };
+    }
 
     return {
       success: true,
-      message: `Synced ${records.length} VM${records.length === 1 ? '' : 's'} from ${source.name}`,
+      message: `Synced ${records.length} VM${records.length === 1 ? '' : 's'} from ${claimedSource.name}`,
       discoveredCount: records.length,
+      outcomes,
     };
   }
 
   async findSources() {
     this.ensureSeedData();
     const sources = await this.prisma.vmVCenterSource.findMany({
-      take: 1000,
       include: {
-        discoveries: {
-          where: {
-            state: {
-              not: VmDiscoveryState.ARCHIVED,
+        _count: {
+          select: {
+            discoveries: {
+              where: {
+                state: { not: VmDiscoveryState.ARCHIVED },
+                inventory: { is: null },
+              },
+            },
+            inventories: {
+              where: { lifecycleState: { not: VmLifecycleState.ARCHIVED } },
             },
           },
         },
@@ -1636,6 +2044,30 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
     return sources.map((source) => this.mapSource(source));
   }
 
+  async findSource(id: string) {
+    this.ensureSeedData();
+    const source = await this.prisma.vmVCenterSource.findUnique({
+      where: { id },
+      include: {
+        _count: {
+          select: {
+            discoveries: {
+              where: {
+                state: { not: VmDiscoveryState.ARCHIVED },
+                inventory: { is: null },
+              },
+            },
+            inventories: {
+              where: { lifecycleState: { not: VmLifecycleState.ARCHIVED } },
+            },
+          },
+        },
+      },
+    });
+    if (!source) throw new NotFoundException(`VM source ${id} not found`);
+    return this.mapSource(source);
+  }
+
   async createSource(dto: SaveVmSourceDto, userId: string) {
     this.ensureSeedData();
     const session = await this.authenticateVcenter(
@@ -1644,38 +2076,47 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
       dto.password,
     );
     const version = await this.getVcenterVersion(session);
-    const source = await this.prisma.vmVCenterSource.create({
-      data: {
-        name: dto.name.trim(),
-        endpoint: dto.endpoint.trim(),
-        version,
-        username: this.sanitizeText(dto.username),
-        encryptedPassword: dto.password
-          ? this.credentialsService.encrypt(dto.password)
-          : null,
-        syncInterval: this.parseSyncIntervalMinutes(dto.syncInterval),
-        notes: this.sanitizeText(dto.notes),
-        status: VmSourceStatus.READY_TO_SYNC,
-        lastSyncAt: null,
-        createdByUserId: userId,
-      },
-      include: {
-        discoveries: {
-          where: {
-            state: {
-              not: VmDiscoveryState.ARCHIVED,
+    const source = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.vmVCenterSource.create({
+        data: {
+          name: dto.name.trim(),
+          endpoint: dto.endpoint.trim(),
+          version,
+          username: this.sanitizeText(dto.username),
+          encryptedPassword: dto.password
+            ? this.credentialsService.encrypt(dto.password)
+            : null,
+          syncInterval: this.parseSyncIntervalMinutes(dto.syncInterval),
+          notes: this.sanitizeText(dto.notes),
+          status: VmSourceStatus.READY_TO_SYNC,
+          lastSyncAt: null,
+          createdByUserId: userId,
+        },
+        include: {
+          _count: {
+            select: {
+              discoveries: {
+                where: {
+                  state: { not: VmDiscoveryState.ARCHIVED },
+                  inventory: { is: null },
+                },
+              },
+              inventories: {
+                where: { lifecycleState: { not: VmLifecycleState.ARCHIVED } },
+              },
             },
           },
         },
-      },
-    });
-
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.CREATE_SOURCE,
-        details: `Created vCenter source: ${source.name} (${source.endpoint})`,
-      },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.CREATE_SOURCE,
+          targetId: created.id,
+          details: `Created vCenter source: ${created.name} (${created.endpoint})`,
+        },
+      });
+      return created;
     });
 
     return this.mapSource(source);
@@ -1689,6 +2130,11 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
 
     if (!currentSource) {
       throw new NotFoundException(`VM source ${id} not found`);
+    }
+    if (currentSource.status === VmSourceStatus.ARCHIVED) {
+      throw new ConflictException(
+        'Archived vCenter sources are read-only until an Administrator restores them.',
+      );
     }
 
     const suppliedUsername = this.sanitizeText(dto.username);
@@ -1717,40 +2163,66 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
       version = await this.getVcenterVersion(session);
     }
 
-    const source = await this.prisma.vmVCenterSource.update({
-      where: { id },
-      data: {
-        name: dto.name.trim(),
-        endpoint: dto.endpoint.trim(),
-        version,
-        ...(suppliedUsername !== null ? { username } : {}),
-        ...(passwordChanged
-          ? {
-              encryptedPassword: this.credentialsService.encrypt(dto.password!),
-            }
-          : {}),
-        syncInterval: this.parseSyncIntervalMinutes(dto.syncInterval),
-        notes: this.sanitizeText(dto.notes),
-        ...(connectionChanged ? { status: VmSourceStatus.READY_TO_SYNC } : {}),
-      },
-      include: {
-        discoveries: {
-          where: {
-            state: {
-              not: VmDiscoveryState.ARCHIVED,
+    const source = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.vmVCenterSource.updateMany({
+        where: { id, status: { not: VmSourceStatus.ARCHIVED } },
+        data: {
+          name: dto.name.trim(),
+          endpoint: dto.endpoint.trim(),
+          version,
+          ...(suppliedUsername !== null ? { username } : {}),
+          ...(passwordChanged
+            ? {
+                encryptedPassword: this.credentialsService.encrypt(
+                  dto.password!,
+                ),
+              }
+            : {}),
+          ...(dto.syncInterval !== undefined
+            ? { syncInterval: this.parseSyncIntervalMinutes(dto.syncInterval) }
+            : {}),
+          notes: this.sanitizeText(dto.notes),
+          ...(connectionChanged
+            ? {
+                status: VmSourceStatus.READY_TO_SYNC,
+                lastSyncError: null,
+              }
+            : {}),
+          syncGeneration: { increment: 1 },
+        },
+      });
+      if (updated.count !== 1) {
+        throw new ConflictException(
+          'The vCenter source was archived while the edit was being saved. Restore it before editing.',
+        );
+      }
+      const source = await tx.vmVCenterSource.findUniqueOrThrow({
+        where: { id },
+        include: {
+          _count: {
+            select: {
+              discoveries: {
+                where: {
+                  state: { not: VmDiscoveryState.ARCHIVED },
+                  inventory: { is: null },
+                },
+              },
+              inventories: {
+                where: { lifecycleState: { not: VmLifecycleState.ARCHIVED } },
+              },
             },
           },
         },
-      },
-    });
-
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.UPDATE_SOURCE,
-        targetId: source.id,
-        details: `Updated vCenter source: ${source.name} (${source.endpoint})`,
-      },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.UPDATE_SOURCE,
+          targetId: source.id,
+          details: `Updated vCenter source: ${source.name} (${source.endpoint})`,
+        },
+      });
+      return source;
     });
 
     return this.mapSource(source);
@@ -1758,25 +2230,27 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
 
   async archiveSource(id: string, userId: string) {
     this.ensureSeedData();
-    const source = await this.prisma.vmVCenterSource.findUnique({
-      where: { id },
-    });
-    if (!source) {
-      throw new NotFoundException(`VM source ${id} not found`);
-    }
-
-    await this.prisma.vmVCenterSource.update({
-      where: { id },
-      data: { status: VmSourceStatus.ARCHIVED },
-    });
-
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.ARCHIVE_SOURCE,
-        targetId: id,
-        details: `Archived vCenter source: ${source.name}`,
-      },
+    await this.prisma.$transaction(async (tx) => {
+      const source = await tx.vmVCenterSource.findUnique({ where: { id } });
+      if (!source) throw new NotFoundException(`VM source ${id} not found`);
+      if (source.status === VmSourceStatus.ARCHIVED) {
+        throw new ConflictException('vCenter source is already archived.');
+      }
+      await tx.vmVCenterSource.update({
+        where: { id },
+        data: {
+          status: VmSourceStatus.ARCHIVED,
+          syncGeneration: { increment: 1 },
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.ARCHIVE_SOURCE,
+          targetId: id,
+          details: `Archived vCenter source: ${source.name}`,
+        },
+      });
     });
 
     return { success: true, status: VmSourceStatus.ARCHIVED };
@@ -1784,64 +2258,104 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
 
   async restoreSource(id: string, userId: string) {
     this.ensureSeedData();
-    const source = await this.prisma.vmVCenterSource.findUnique({
-      where: { id },
-    });
-    if (!source) throw new NotFoundException(`VM source ${id} not found`);
-    await this.prisma.vmVCenterSource.update({
-      where: { id },
-      data: { status: VmSourceStatus.READY_TO_SYNC },
-    });
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.RESTORE_SOURCE,
-        targetId: id,
-        details: `Restored vCenter source: ${source.name}`,
-      },
+    await this.prisma.$transaction(async (tx) => {
+      const source = await tx.vmVCenterSource.findUnique({ where: { id } });
+      if (!source) throw new NotFoundException(`VM source ${id} not found`);
+      if (source.status !== VmSourceStatus.ARCHIVED) {
+        throw new ConflictException('vCenter source is not archived.');
+      }
+      await tx.vmVCenterSource.update({
+        where: { id },
+        data: {
+          status: VmSourceStatus.READY_TO_SYNC,
+          syncGeneration: { increment: 1 },
+          lastSyncError: null,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.RESTORE_SOURCE,
+          targetId: id,
+          details: `Restored vCenter source: ${source.name}`,
+        },
+      });
     });
     return { success: true, status: VmSourceStatus.READY_TO_SYNC };
   }
 
-  async syncAllSources() {
+  async syncAllSources(userId?: string) {
     this.ensureSeedData();
     const sources = await this.prisma.vmVCenterSource.findMany({
       orderBy: { createdAt: 'asc' },
     });
+    const activeSources = sources.filter(
+      (source) => source.status !== VmSourceStatus.ARCHIVED,
+    );
 
     const results = await Promise.allSettled(
-      sources
-        .filter((source) => source.status !== VmSourceStatus.ARCHIVED)
-        .map(async (source) => {
-          try {
-            return await this.syncSourceData(source);
-          } catch (error) {
-            await this.prisma.vmVCenterSource.update({
-              where: { id: source.id },
-              data: {
-                status: VmSourceStatus.CONNECTION_FAILED,
-              },
-            });
-
-            throw error;
-          }
-        }),
+      activeSources.map((source) => this.syncSourceData(source.id, userId)),
     );
-    const successCount = results.filter(
-      (result) => result.status === 'fulfilled',
-    ).length;
+    const successfulResults = results.filter(
+      (result) => result.status === 'fulfilled' && result.value.success,
+    );
+    const successCount = successfulResults.length;
+    const staleResults = results.filter(
+      (result) =>
+        result.status === 'fulfilled' &&
+        !result.value.success &&
+        result.value.stale === true,
+    );
     const failedResults = results.filter(
-      (result) => result.status === 'rejected',
+      (result) =>
+        result.status === 'rejected' ||
+        (result.status === 'fulfilled' &&
+          !result.value.success &&
+          result.value.stale !== true),
     );
+    const hasIssues = staleResults.length > 0 || failedResults.length > 0;
+    const sourceResults = results.map((result, index) => {
+      const source = activeSources[index];
+      if (!source) {
+        return {
+          sourceId: '',
+          sourceName: '',
+          success: false,
+          message: 'The source result could not be matched to a vCenter source.',
+          outcomes: { ...EMPTY_VM_SYNC_OUTCOMES },
+        };
+      }
+      if (result.status === 'fulfilled') {
+        return {
+          sourceId: source.id,
+          sourceName: source.name,
+          success: result.value.success,
+          message: result.value.message,
+          outcomes: result.value.outcomes ?? { ...EMPTY_VM_SYNC_OUTCOMES },
+        };
+      }
+      const message =
+        result.reason instanceof ConflictException
+          ? result.reason.message
+          : this.getHumanConnectionError(result.reason).message;
+      return {
+        sourceId: source.id,
+        sourceName: source.name,
+        success: false,
+        message,
+        outcomes: { ...EMPTY_VM_SYNC_OUTCOMES },
+      };
+    });
 
     return {
-      success: failedResults.length === 0,
-      message:
-        failedResults.length === 0
-          ? `Synced all ${successCount} vCenter source${successCount === 1 ? '' : 's'}.`
-          : `Synced ${successCount} source${successCount === 1 ? '' : 's'}, ${failedResults.length} failed.`,
+      success: !hasIssues,
+      message: !hasIssues
+        ? `Synced all ${successCount} vCenter source${successCount === 1 ? '' : 's'}.`
+        : `Synced ${successCount} source${successCount === 1 ? '' : 's'}, ${failedResults.length} failed, ${staleResults.length} stale result${staleResults.length === 1 ? '' : 's'} discarded.`,
       successCount,
       failedCount: failedResults.length,
+      staleCount: staleResults.length,
+      sourceResults,
     };
   }
 
@@ -1888,30 +2402,27 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
     }
 
     try {
-      const result = await this.syncSourceData(source);
-      await this.prisma.auditLog.create({
-        data: {
-          userId,
-          action: AuditAction.VCENTER_SYNC,
-          targetId: id,
-          details: `Manual sync of vCenter source: ${source.name}. Discovered ${result.discoveredCount} VMs.`,
-        },
-      });
-      return result;
+      return await this.syncSourceData(id, userId);
     } catch (error) {
+      if (error instanceof ConflictException) {
+        throw error;
+      }
+      if (error instanceof VcenterSyncPersistenceError) {
+        return {
+          success: false,
+          message: error.message,
+          outcomes: { ...EMPTY_VM_SYNC_OUTCOMES },
+          detail:
+            'The last successful inventory snapshot remains available. Retry after checking database and audit storage health.',
+        };
+      }
       const connectionError = this.getHumanConnectionError(error);
-
-      await this.prisma.vmVCenterSource.update({
-        where: { id: source.id },
-        data: {
-          status: VmSourceStatus.CONNECTION_FAILED,
-        },
-      });
 
       return {
         success: false,
         message: connectionError.message,
         detail: connectionError.detail,
+        outcomes: { ...EMPTY_VM_SYNC_OUTCOMES },
       };
     }
   }
@@ -2032,9 +2543,7 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
       case '':
       case 'PENDING':
         return {
-          state: {
-            notIn: [VmDiscoveryState.ARCHIVED, VmDiscoveryState.DRIFTED],
-          },
+          state: { not: VmDiscoveryState.ARCHIVED },
         };
       case 'ARCHIVED':
         return { state: VmDiscoveryState.ARCHIVED };
@@ -2127,9 +2636,7 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
       this.prisma.vmDiscovery.count({
         where: {
           ...discoveryScope,
-          state: {
-            notIn: [VmDiscoveryState.ARCHIVED, VmDiscoveryState.DRIFTED],
-          },
+          state: { not: VmDiscoveryState.ARCHIVED },
         },
       }),
       this.prisma.vmInventory.count({
@@ -2283,7 +2790,10 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
             ? VmDiscoveryState.ARCHIVED
             : completeness.state,
         completeness: completeness.completeness,
-        missingFields: completeness.missingFields,
+        missingFields: this.mergeDiscoveryMissingFields(
+          completeness.missingFields,
+          current.missingFields,
+        ),
       },
       include: {
         source: true,
@@ -2336,6 +2846,49 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
       );
     }
     return links;
+  }
+
+  private async replaceVmComponentLinks(
+    tx: Prisma.TransactionClient,
+    vmId: string,
+    links: Array<{
+      componentId: string;
+      relationType: 'PRIMARY' | 'SHARED';
+      responsibleParty: string | null;
+    }>,
+    existingLinks: Array<{
+      componentId: string;
+      responsibleParty: string | null;
+    }>,
+  ) {
+    const componentIds = links.map((link) => link.componentId);
+    await tx.applicationComponentVm.deleteMany({
+      where: {
+        vmId,
+        ...(componentIds.length
+          ? { componentId: { notIn: componentIds } }
+          : {}),
+      },
+    });
+
+    const existingByComponentId = new Map(
+      existingLinks.map((link) => [link.componentId, link]),
+    );
+    for (const link of links) {
+      const existing = existingByComponentId.get(link.componentId);
+      const responsibleParty =
+        link.responsibleParty || existing?.responsibleParty || null;
+      if (existing) {
+        await tx.applicationComponentVm.update({
+          where: { componentId_vmId: { componentId: link.componentId, vmId } },
+          data: { relationType: link.relationType, responsibleParty },
+        });
+      } else {
+        await tx.applicationComponentVm.create({
+          data: { vmId, ...link, responsibleParty },
+        });
+      }
+    }
   }
 
   private async validateVmComponentLinks(
@@ -2414,6 +2967,30 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
           'A VM can have at most one PRIMARY Application Component relationship.',
         );
       }
+    }
+  }
+
+  private async validateHostedDatabaseEnvironment(
+    vmId: string,
+    environment: VmEnvironment | null,
+    db: PrismaService | Prisma.TransactionClient = this.prisma,
+  ) {
+    const databases = await db.databaseInventory.findMany({
+      where: {
+        hostVmId: vmId,
+        OR: [{ status: null }, { status: { not: 'ARCHIVED' } }],
+      },
+      select: { id: true, name: true, environment: true },
+    });
+    const affected = databases.filter(
+      (database) => database.environment?.trim().toUpperCase() !== environment,
+    );
+    if (affected.length) {
+      throw new ConflictException(
+        `VM environment change would invalidate hosted Databases: ${affected
+          .map((database) => `${database.name} (${database.id})`)
+          .join(', ')}. Move or relink those Databases first.`,
+      );
     }
   }
 
@@ -2515,7 +3092,10 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
             tags,
             guestAccountsCount: guestAccounts.length,
             completeness: completeness.completeness,
-            missingFields: completeness.missingFields,
+            missingFields: this.mergeDiscoveryMissingFields(
+              completeness.missingFields,
+              discovery.missingFields,
+            ),
             state: VmDiscoveryState.ARCHIVED,
             ...(dto.guestAccounts !== undefined
               ? {
@@ -2549,8 +3129,19 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
             disks: promotedDisks,
             networkLabel: discovery.networkLabel,
             powerState: discovery.powerState,
-            lifecycleState: VmLifecycleState.ACTIVE,
-            syncState: 'Synced',
+            lifecycleState:
+              discovery.syncOutcome === VmSyncOutcome.MISSING
+                ? VmLifecycleState.DELETED_IN_VCENTER
+                : VmLifecycleState.ACTIVE,
+            lifecycleStateBeforeMissing:
+              discovery.syncOutcome === VmSyncOutcome.MISSING
+                ? VmLifecycleState.ACTIVE
+                : null,
+            syncOutcome: discovery.syncOutcome,
+            syncState:
+              discovery.syncOutcome === VmSyncOutcome.MISSING
+                ? 'Missing from source'
+                : 'Synced',
             owner,
             businessUnit,
             slaTier,
@@ -2855,62 +3446,109 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
     });
 
     const componentLinks = this.normalizeVmComponentLinks(dto);
-    const componentIds = componentLinks?.map((link) => link.componentId) ?? [];
-    if (componentLinks !== undefined && componentIds.length) {
-      await this.validateVmComponentLinks(componentLinks, environment, id);
-    }
-    const componentLinkCount =
-      componentLinks !== undefined
-        ? componentLinks.length
-        : current.componentLinks.length;
 
-    const updated = await this.prisma.vmInventory.update({
-      where: { id },
-      data: {
-        systemName,
-        environment,
-        owner,
-        businessUnit,
-        slaTier,
-        serviceRole,
-        criticality,
-        description,
-        notes,
-        tags,
-        discoveryState:
-          completeness.missingFields.length > 0 || componentLinkCount === 0
-            ? VmDiscoveryState.NEEDS_CONTEXT
-            : VmDiscoveryState.READY_TO_PROMOTE,
-        ...(guestAccounts !== undefined
-          ? {
-              guestAccounts: {
-                deleteMany: {},
-                create: guestAccounts,
-              },
-            }
-          : {}),
-        ...(componentLinks !== undefined
-          ? {
-              componentLinks: {
-                deleteMany: {},
-                create: componentLinks,
-              },
-            }
-          : {}),
-      },
-      include: VM_INVENTORY_INCLUDE,
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "VmInventory" WHERE id = ${id} FOR UPDATE`;
+      const locked = await tx.vmInventory.findUnique({
+        where: { id },
+        select: { lifecycleState: true, environment: true },
+      });
+      if (!locked) throw new NotFoundException(`VM inventory ${id} not found`);
+      if (locked.lifecycleState === VmLifecycleState.ARCHIVED) {
+        throw new BadRequestException(
+          'Archived VM inventory is read-only. Restore it before editing.',
+        );
+      }
+      const nextEnvironment = dto.environment ?? locked.environment;
+      const environmentChanged = nextEnvironment !== locked.environment;
+      const currentVmLinks = await tx.applicationComponentVm.findMany({
+        where: { vmId: id },
+        select: {
+          componentId: true,
+          relationType: true,
+          responsibleParty: true,
+        },
+      });
+      const existingByComponentId = new Map(
+        currentVmLinks.map((link) => [link.componentId, link]),
+      );
+      const reconciledComponentLinks = componentLinks?.map((link) => ({
+        ...link,
+        responsibleParty:
+          link.responsibleParty ||
+          existingByComponentId.get(link.componentId)?.responsibleParty ||
+          null,
+      }));
+      const compatibilityLinks =
+        reconciledComponentLinks ??
+        currentVmLinks.map((link) => ({
+          componentId: link.componentId,
+          relationType: link.relationType as 'PRIMARY' | 'SHARED',
+          responsibleParty: link.responsibleParty,
+        }));
+      if (environmentChanged || reconciledComponentLinks !== undefined) {
+        await this.validateVmComponentLinks(
+          compatibilityLinks,
+          nextEnvironment,
+          id,
+          tx,
+        );
+        if (environmentChanged) {
+          await this.validateHostedDatabaseEnvironment(id, nextEnvironment, tx);
+        }
+      }
+      const componentLinkCount =
+        reconciledComponentLinks !== undefined
+          ? reconciledComponentLinks.length
+          : currentVmLinks.length;
+      if (reconciledComponentLinks !== undefined) {
+        await this.replaceVmComponentLinks(
+          tx,
+          id,
+          reconciledComponentLinks,
+          currentVmLinks,
+        );
+      }
+      const updated = await tx.vmInventory.update({
+        where: { id },
+        data: {
+          systemName,
+          environment: nextEnvironment,
+          owner,
+          businessUnit,
+          slaTier,
+          serviceRole,
+          criticality,
+          description,
+          notes,
+          tags,
+          discoveryState:
+            completeness.missingFields.length > 0 || componentLinkCount === 0
+              ? VmDiscoveryState.NEEDS_CONTEXT
+              : VmDiscoveryState.READY_TO_PROMOTE,
+          ...(guestAccounts !== undefined
+            ? {
+                guestAccounts: {
+                  deleteMany: {},
+                  create: guestAccounts,
+                },
+              }
+            : {}),
+        },
+        include: VM_INVENTORY_INCLUDE,
+      });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.UPDATE_VM,
+          targetId: id,
+          details: `Updated VM inventory curation: ${updated.name} (moid: ${updated.moid})`,
+        },
+      });
+      return updated;
     });
 
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.UPDATE_VM,
-        targetId: id,
-        details: `Updated VM inventory curation: ${updated.name} (moid: ${updated.moid})`,
-      },
-    });
-
-    return this.mapInventory(updated as unknown as VmInventoryWithRelations);
+    return this.mapInventory(updated);
   }
 
   async archiveInventory(
@@ -2920,52 +3558,71 @@ export class VmService implements OnModuleInit, OnModuleDestroy {
   ) {
     void _lifecycleState;
     this.ensureSeedData();
-    await this.prisma.vmInventory.update({
-      where: { id },
-      data: {
-        lifecycleState: VmLifecycleState.ARCHIVED,
-      },
-    });
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.UPDATE_VM,
-        targetId: id,
-        details: JSON.stringify({ status: VmLifecycleState.ARCHIVED }),
-      },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "VmInventory" WHERE id = ${id} FOR UPDATE`;
+      const current = await tx.vmInventory.findUnique({
+        where: { id },
+        select: { id: true, lifecycleState: true },
+      });
+      if (!current) throw new NotFoundException(`VM inventory ${id} not found`);
+      if (current.lifecycleState === VmLifecycleState.ARCHIVED) return;
+      await tx.vmInventory.update({
+        where: { id },
+        data: {
+          lifecycleState: VmLifecycleState.ARCHIVED,
+          lifecycleStateBeforeArchive: current.lifecycleState,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.ARCHIVE_VM,
+          targetId: id,
+          details: JSON.stringify({ status: VmLifecycleState.ARCHIVED }),
+        },
+      });
     });
     return { success: true };
   }
 
   async restoreInventory(id: string, userId: string) {
-    const current = await this.prisma.vmInventory.findUnique({
-      where: { id },
-      select: { syncState: true },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "VmInventory" WHERE id = ${id} FOR UPDATE`;
+      const current = await tx.vmInventory.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          lifecycleState: true,
+          lifecycleStateBeforeArchive: true,
+          syncState: true,
+        },
+      });
+      if (!current) throw new NotFoundException(`VM inventory ${id} not found`);
+      if (current.lifecycleState !== VmLifecycleState.ARCHIVED) {
+        throw new BadRequestException('Only archived VMs can be restored.');
+      }
+      const lifecycleState =
+        current.syncState === 'Missing from source'
+          ? VmLifecycleState.DELETED_IN_VCENTER
+          : current.lifecycleStateBeforeArchive === VmLifecycleState.DRAFT
+            ? VmLifecycleState.DRAFT
+            : VmLifecycleState.ACTIVE;
+      const updated = await tx.vmInventory.update({
+        where: { id },
+        data: { lifecycleState, lifecycleStateBeforeArchive: null },
+        include: VM_INVENTORY_INCLUDE,
+      });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.RESTORE_VM,
+          targetId: id,
+          details: JSON.stringify({ status: lifecycleState, restored: true }),
+        },
+      });
+      return updated;
     });
-    if (!current) {
-      throw new NotFoundException(`VM inventory ${id} not found`);
-    }
-    const lifecycleState =
-      current.syncState === 'Missing from source'
-        ? VmLifecycleState.DELETED_IN_VCENTER
-        : VmLifecycleState.ACTIVE;
-    const updated = await this.prisma.vmInventory.update({
-      where: { id },
-      data: { lifecycleState },
-      include: VM_INVENTORY_INCLUDE,
-    });
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.UPDATE_VM,
-        targetId: id,
-        details: JSON.stringify({
-          status: lifecycleState,
-          restored: true,
-        }),
-      },
-    });
-    return this.mapInventory(updated as unknown as VmInventoryWithRelations);
+    return this.mapInventory(updated);
   }
 
   async revealGuestAccountPassword(id: string, userId: string) {

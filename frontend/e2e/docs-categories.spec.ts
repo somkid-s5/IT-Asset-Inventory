@@ -31,7 +31,7 @@ test.describe('KB Categories Management Spec', () => {
 
     // Clean up
     page.once('dialog', async (dialogObj) => {
-      expect(dialogObj.message()).toContain('Delete this category?');
+      expect(dialogObj.message()).toBe(`Delete "${categoryName}"?`);
       await dialogObj.accept();
     });
 

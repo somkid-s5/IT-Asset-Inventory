@@ -7,7 +7,7 @@ import {
   IsString,
   ValidateNested,
 } from 'class-validator';
-import { VmCriticality, VmEnvironment, VmLifecycleState } from '@prisma/client';
+import { VmCriticality, VmEnvironment, VmLifecycleState } from '../../generated/prisma/client';
 
 class VmGuestAccountDto {
   @IsOptional()

@@ -1,5 +1,9 @@
-import { Injectable } from '@nestjs/common';
-import { AuditAction } from '@prisma/client';
+import {
+  ConflictException,
+  Injectable,
+  PayloadTooLargeException,
+} from '@nestjs/common';
+import { AuditAction } from '../generated/prisma/client';
 import XlsxPopulate from 'xlsx-populate';
 import { PrismaService } from '../prisma/prisma.service';
 import { CredentialsService } from '../credentials/credentials.service';
@@ -11,6 +15,8 @@ type WorkbookSheet = [
 
 @Injectable()
 export class InventoryExportService {
+  private exportInProgress = false;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly credentials: CredentialsService,
@@ -33,9 +39,42 @@ export class InventoryExportService {
   }
 
   async createWorkbook(passphrase: string, userId: string) {
+    if (this.exportInProgress) {
+      throw new ConflictException(
+        'An inventory export is already being generated. Retry after it finishes.',
+      );
+    }
+    this.exportInProgress = true;
+    try {
+      return await this.prisma.$transaction(
+        async (tx) => {
     const generatedAt = new Date();
+    const recordCounts = await Promise.all([
+      tx.asset.count(),
+      tx.application.count(),
+      tx.databaseInventory.count(),
+      tx.vmInventory.count(),
+      tx.vmVCenterSource.count(),
+      tx.iPAllocation.count(),
+      tx.credential.count(),
+      tx.applicationEnvironment.count(),
+      tx.applicationComponent.count(),
+      tx.applicationComponentAsset.count(),
+      tx.applicationComponentVm.count(),
+      tx.applicationAccess.count(),
+      tx.applicationCredential.count(),
+      tx.databaseAccount.count(),
+      tx.logicalDatabase.count(),
+      tx.vmGuestAccount.count(),
+    ]);
+    const recordCount = recordCounts.reduce((sum, count) => sum + count, 0);
+    if (recordCount > 2500) {
+      throw new PayloadTooLargeException(
+        `This inventory has ${recordCount} exportable records, above the 2,500-record on-demand limit. Contact your SysOps administrator about a larger export.`,
+      );
+    }
     const [assets, applications, databases, vms, sources] = await Promise.all([
-      this.prisma.asset.findMany({
+      tx.asset.findMany({
         include: {
           ipAllocations: { include: { credentialLinks: true } },
           credentials: true,
@@ -44,7 +83,7 @@ export class InventoryExportService {
         },
         orderBy: { name: 'asc' },
       }),
-      this.prisma.application.findMany({
+      tx.application.findMany({
         include: {
           environments: {
             include: {
@@ -68,7 +107,7 @@ export class InventoryExportService {
         },
         orderBy: { name: 'asc' },
       }),
-      this.prisma.databaseInventory.findMany({
+      tx.databaseInventory.findMany({
         include: {
           accounts: { include: { logicalDatabases: true } },
           logicalDatabases: {
@@ -93,7 +132,7 @@ export class InventoryExportService {
         },
         orderBy: { name: 'asc' },
       }),
-      this.prisma.vmInventory.findMany({
+      tx.vmInventory.findMany({
         include: {
           guestAccounts: true,
           source: { select: { id: true, name: true, endpoint: true } },
@@ -101,7 +140,7 @@ export class InventoryExportService {
         },
         orderBy: { name: 'asc' },
       }),
-      this.prisma.vmVCenterSource.findMany({ orderBy: { name: 'asc' } }),
+      tx.vmVCenterSource.findMany({ orderBy: { name: 'asc' } }),
     ]);
 
     const accessRows = applications.flatMap((app) => {
@@ -923,7 +962,7 @@ export class InventoryExportService {
       password: passphrase,
     });
 
-    await this.prisma.auditLog.create({
+    await tx.auditLog.create({
       data: {
         userId,
         action: AuditAction.EXPORT_DATA,
@@ -937,5 +976,15 @@ export class InventoryExportService {
     });
 
     return encryptedWorkbook;
+        },
+        {
+          isolationLevel: 'RepeatableRead',
+          maxWait: 10_000,
+          timeout: 120_000,
+        },
+      );
+    } finally {
+      this.exportInProgress = false;
+    }
   }
 }

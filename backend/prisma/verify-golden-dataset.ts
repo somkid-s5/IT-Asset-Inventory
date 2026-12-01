@@ -1,4 +1,5 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient } from '../src/generated/prisma/client';
+import { createPrismaAdapter } from '../src/prisma/prisma-adapter';
 import {
   collectGoldenDatasetEvidence,
   evaluateGoldenDataset,
@@ -97,7 +98,7 @@ async function run(argv: string[]): Promise<number> {
     options.allowExplicitMainDbRead,
   );
   process.env.DATABASE_URL = options.databaseUrl;
-  const prisma = new PrismaClient();
+  const prisma = new PrismaClient({ adapter: createPrismaAdapter() });
 
   try {
     const evidence = await collectGoldenDatasetEvidence(prisma);

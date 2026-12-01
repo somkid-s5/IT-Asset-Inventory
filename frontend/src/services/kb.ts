@@ -40,6 +40,9 @@ export interface KBCategory {
   icon?: string;
   documents?: KBDocument[];
   _count?: { documents: number };
+  totalDocuments?: number;
+  totalViews?: number;
+  pagination?: { page: number; limit: number; total: number; totalPages: number };
 }
 
 export const kbService = {
@@ -55,13 +58,19 @@ export const kbService = {
     const res = await api.post<KBCategory>("/knowledge-base/categories", data);
     return res.data;
   },
-  getCategory: async (id: string) => {
-    const res = await api.get<KBCategory>(`/knowledge-base/categories/${id}`);
+  getCategory: async (
+    id: string,
+    params?: { page?: number; limit?: number; q?: string; sortBy?: string },
+  ) => {
+    const res = await api.get<KBCategory>(`/knowledge-base/categories/${id}`, {
+      params,
+    });
     return res.data;
   },
   getDocuments: async (categoryId?: string) => {
-    const res = await api.get<KBDocument[]>(
-      `/knowledge-base/documents${categoryId ? `?categoryId=${categoryId}` : ""}`,
+    const res = await api.get<{ data: KBDocument[]; total: number; page: number; limit: number; totalPages: number }>(
+      "/knowledge-base/documents",
+      { params: { categoryId, page: 1, limit: 50 } },
     );
     return res.data;
   },

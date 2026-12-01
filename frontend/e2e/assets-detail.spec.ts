@@ -21,7 +21,7 @@ test.describe("Asset Detail Management", () => {
     page,
   }) => {
     await expect(
-      page.getByRole("main").getByRole("heading", { name: "db-prod-01" }),
+      page.getByRole("banner").getByRole("heading", { name: "db-prod-01" }),
     ).toBeVisible();
     await expect(page.getByText("Server", { exact: true })).toBeVisible();
     await expect(
@@ -60,5 +60,93 @@ test.describe("Asset Detail Management", () => {
 
     await deleteBtn.click();
     await expect(noteElement).not.toBeVisible();
+  });
+
+  test("keeps completed attachments and retries only failed files", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    await expect(page).toHaveURL(/\/dashboard\/assets\/[^/?#]+$/);
+    const assetId = new URL(page.url()).pathname.split("/").pop();
+    if (!assetId) throw new Error("Expected the asset detail route to include an asset ID.");
+    const createdAttachmentIds = new Set<string>();
+    let retryFileRequests = 0;
+
+    await page.route("**/api/assets/*/attachments", async (route) => {
+      const request = route.request();
+      if (request.method() !== "POST") {
+        await route.continue();
+        return;
+      }
+
+      const body = (request.postDataBuffer() ?? Buffer.alloc(0)).toString("latin1");
+      const response = await route.fetch();
+      if (!response.ok()) {
+        await route.fulfill({ response });
+        return;
+      }
+      const attachment = (await response.json()) as { id: string };
+      createdAttachmentIds.add(attachment.id);
+
+      if (body.includes("retry.txt")) {
+        retryFileRequests += 1;
+        if (retryFileRequests === 1) {
+          await route.fulfill({
+            status: 503,
+            contentType: "application/json",
+            body: JSON.stringify({ message: "Response lost after the server committed the upload" }),
+          });
+          return;
+        }
+      }
+      await route.fulfill({ response });
+    });
+
+    try {
+      const fileChooserPromise = page.waitForEvent("filechooser");
+      await page.getByRole("button", { name: "Upload File" }).click();
+      const fileChooser = await fileChooserPromise;
+      await fileChooser.setFiles([
+        {
+          name: "saved.txt",
+          mimeType: "text/plain",
+          buffer: Buffer.from("Saved during the first upload attempt."),
+        },
+        {
+          name: "retry.txt",
+          mimeType: "text/plain",
+          buffer: Buffer.from("Retry this upload after the simulated outage."),
+        },
+      ]);
+
+      const failedUploadNotice = page
+        .getByRole("status")
+        .filter({ hasText: "Completed uploads are already saved." });
+      await expect(failedUploadNotice).toBeVisible();
+      await expect(
+        failedUploadNotice.getByText("1 attachment still need upload", {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(failedUploadNotice.getByText("retry.txt", { exact: true })).toBeVisible();
+      await expect(failedUploadNotice.getByText("saved.txt", { exact: true })).toHaveCount(0);
+      await expect(page.getByText("saved.txt", { exact: true })).toHaveCount(1);
+
+      await page.getByRole("button", { name: "Retry failed uploads" }).click();
+      await expect(failedUploadNotice).toHaveCount(0);
+      await expect(page.getByText("1 attachment still need upload", { exact: true })).toHaveCount(0);
+
+      await page.reload();
+      await expect(page.getByText("saved.txt", { exact: true })).toBeVisible();
+      await expect(page.getByText("retry.txt", { exact: true })).toBeVisible();
+      await expect(page.getByText("retry.txt", { exact: true })).toHaveCount(1);
+    } finally {
+      const origin = new URL(page.url()).origin;
+      for (const attachmentId of createdAttachmentIds) {
+        await page.request.delete(
+          `${origin}/api/assets/${assetId}/attachments/${attachmentId}`,
+        );
+      }
+    }
   });
 });

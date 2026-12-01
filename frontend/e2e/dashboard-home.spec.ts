@@ -15,7 +15,7 @@ test.describe('Main Dashboard Home - accepted V1 surface', () => {
     await expect(page).toHaveURL(/.*applications/, { timeout: 15000 });
 
     await page.goto('/dashboard');
-    await page.getByRole('link', { name: /Physical Assets:/ }).click();
+    await page.getByRole('link', { name: /^Physical Assets \(not archived\):/ }).click();
     await expect(page).toHaveURL(/.*assets/, { timeout: 15000 });
 
     await page.goto('/dashboard');
@@ -23,7 +23,7 @@ test.describe('Main Dashboard Home - accepted V1 surface', () => {
     await expect(page).toHaveURL(/.*virtual-machines/, { timeout: 15000 });
 
     await page.goto('/dashboard');
-    await page.getByRole('link', { name: /Databases:/ }).click();
+    await page.getByRole('link', { name: /^Databases \(not archived\):/ }).click();
     await expect(page).toHaveURL(/.*databases/, { timeout: 15000 });
   });
 

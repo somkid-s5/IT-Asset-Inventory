@@ -75,9 +75,7 @@ export default function LoginPage() {
       login(response.data.user, returnTo)
       toast.success("Signed in successfully")
     } catch (error: unknown) {
-      const msg = getErrorMessage(error);
-      setLoginError(msg)
-      toast.error(msg);
+      setLoginError(getErrorMessage(error))
     } finally {
       setLoading(false)
     }

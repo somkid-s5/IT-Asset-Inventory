@@ -1,4 +1,4 @@
-import { AssetStatus, AssetType } from '@prisma/client';
+import { AssetStatus, AssetType } from '../generated/prisma/client';
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AssetsService } from './assets.service';

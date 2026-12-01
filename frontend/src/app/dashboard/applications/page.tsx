@@ -123,7 +123,7 @@ export default function ApplicationsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user } = useAuth();
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: "/dashboard/applications" });
   const queryClient = useQueryClient();
   const [searchInput, setSearchInput] = useState(() => searchParams.get("q") ?? "");
   const [query, setQuery] = useState(() => searchParams.get("q") ?? "");
@@ -131,7 +131,7 @@ export default function ApplicationsPage() {
   const [serverPage, setServerPage] = useState(() => Math.max(Number(searchParams.get("page") ?? "1") || 1, 1));
   const [serverPageSize, setServerPageSize] = useState(() => {
     const limit = Number(searchParams.get("limit") ?? "20");
-    return [10, 20, 40].includes(limit) ? limit : 20;
+    return [20, 50, 100].includes(limit) ? limit : 20;
   });
   const pageResetInitializedRef = useRef(false);
   const [open, setOpen] = useState(false);
@@ -541,7 +541,7 @@ export default function ApplicationsPage() {
             search={
               <div className="relative w-full max-w-xl">
                 <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-                <Input aria-label="Search applications" className="pl-9" placeholder="Search applications, owners, or business units" defaultValue="" onChange={(event) => setSearchInput(event.target.value)} />
+                <Input aria-label="Search applications" className="pl-9" placeholder="Search applications, owners, or business units" value={searchInput} onChange={(event) => setSearchInput(event.target.value)} />
               </div>
             }
           />
@@ -557,6 +557,7 @@ export default function ApplicationsPage() {
             page={serverPage}
             pageSize={serverPageSize}
             total={total}
+            pageSizeOptions={[20, 50, 100]}
             onPageChange={setServerPage}
             onPageSizeChange={(pageSize) => {
               setServerPageSize(pageSize);
@@ -566,7 +567,7 @@ export default function ApplicationsPage() {
         }
       >
         <div className="space-y-3">
-          <div className="space-y-3 2xl:hidden">
+          <div className="space-y-3 xl:hidden">
             {table.getRowModel().rows.map((row) => {
               const application = row.original;
               const counts = getTopologyCounts(application);
@@ -683,7 +684,7 @@ export default function ApplicationsPage() {
 
           <Card className="overflow-hidden p-0">
             <CardContent className="p-0">
-              <div className="hidden overflow-x-auto 2xl:block">
+              <div className="hidden overflow-x-auto xl:block">
                 <Table className="min-w-[1160px]">
                   <TableHeader>
                     {table.getHeaderGroups().map((headerGroup) => (

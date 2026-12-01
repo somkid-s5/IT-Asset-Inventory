@@ -21,6 +21,23 @@ test.describe('Login Flow', () => {
     await expect(page.getByRole('alert').filter({ hasText: 'Password is required' })).toBeVisible();
   });
 
+  test('returns to the requested inventory route after login', async ({ page }) => {
+    await page.goto('/dashboard/virtual-machines?q=acceptance#vm-list');
+    await expect(page).toHaveURL(/\/login\?returnTo=/);
+
+    await page.getByLabel('Username').fill(adminCredentials.username);
+    await page.getByLabel('Password').fill(adminCredentials.password);
+    await page.getByRole('button', { name: 'Sign In' }).click();
+
+    await expect(page).toHaveURL(
+      /\/dashboard\/virtual-machines\?q=acceptance#vm-list$/,
+      { timeout: 15000 },
+    );
+    await expect(
+      page.getByRole('banner').getByRole('heading', { name: 'Virtual Machines' }),
+    ).toBeVisible();
+  });
+
   test('should display error message on invalid credentials', async ({ page }) => {
     await page.getByLabel('Username').fill('wrong_user');
     await page.getByLabel('Password').fill('wrong_password');
@@ -59,7 +76,7 @@ test.describe('Login Flow', () => {
     await loginRequestPromise;
 
     const loadingBtn = page.getByRole('button', { name: 'Signing in...' });
-    await expect(loadingBtn).toBeDisabled();
+    await expect(loadingBtn).toHaveText('Signing in...');
 
     resolveGate();
 

@@ -1,218 +1,325 @@
 import { test, expect } from '@playwright/test';
 
-test.describe('vCenter Sources Management Spec', () => {
+test.describe('vCenter Sources Management', () => {
   test.use({ storageState: 'playwright/.auth/admin.json' });
 
   test.beforeEach(async ({ page }) => {
     await page.goto('/dashboard/virtual-machines/sources');
-    await expect(page.getByRole('heading', { name: 'vCenter Sources', exact: true })).toBeVisible({ timeout: 10000 });
+    await expect(
+      page.getByRole('heading', { name: 'vCenter Connections', exact: true }),
+    ).toBeVisible({ timeout: 10000 });
   });
 
-  test('should display add source button and form dialog', async ({ page }) => {
+  test('shows source setup and validates connection details before save', async ({ page }) => {
     await page.getByRole('button', { name: 'Add vCenter' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Add vCenter Source' });
     await expect(page.getByRole('heading', { name: 'Add vCenter Source' })).toBeVisible();
+    await expect(dialog.getByText('Sync Interval', { exact: true })).toHaveCount(0);
 
-    // Check validation of testing connection before save
-    const saveButton = page.getByRole('button', { name: 'Save', exact: true });
-    await expect(saveButton).toBeDisabled();
-
-    // Click test without details, should show error toast or notification
     await page.getByRole('button', { name: 'Test', exact: true }).click();
-    await expect(page.getByText('Endpoint is required for testing')).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Add vCenter Source' }).getByRole('alert')).toHaveText('Enter an endpoint before testing the connection.');
   });
 });
 
-test.describe('vCenter Sources V1.1 credential and lifecycle acceptance', () => {
-  test.use({ storageState: { cookies: [], origins: [] } });
+test.describe('vCenter source lifecycle against PostgreSQL', () => {
+  test.use({ storageState: 'playwright/.auth/admin.json' });
 
-  test('covers create/test, metadata preservation, connection re-test, sync, archive/restore, and audit evidence', async ({ page }) => {
+  test('preserves source credentials on metadata edits, retries a failed sync, archives/restores, and audits each change', async ({ page }) => {
     test.setTimeout(120_000);
+    const sourceName = `acceptance-vcenter-${Date.now()}`;
+    const firstEndpoint = 'https://vcenter.mock';
+    const changedEndpoint = 'https://vcenter-new.mock';
+    let failNextSync = true;
+    let deferNextSync = false;
+    let releaseSyncResponse: () => void = () => {};
+    let signalSyncStarted: () => void = () => {};
+    let syncStarted: Promise<void> = Promise.resolve();
+    let syncResponseGate: Promise<void> = Promise.resolve();
+    let manualSyncRequests = 0;
 
-    let source = {
-      id: 'source-v1-1',
-      name: 'acceptance-vcenter',
-      version: '8.0',
-      endpoint: 'https://vcenter.acceptance.local',
-      hasCredential: true,
-      vmCount: 2,
-      status: 'HEALTHY',
-      syncInterval: 15,
-      lastSyncAt: 'Just now',
-      notes: 'Initial acceptance source',
-    };
-    let connectionTests = 0;
-    let metadataUpdateBody: Record<string, unknown> | null = null;
-
-    await page.addInitScript(() => {
-      window.localStorage.setItem(
-        'user',
-        JSON.stringify({
-          id: 'admin-1',
-          username: 'admin',
-          displayName: 'Acceptance Admin',
-          avatarSeed: 'acceptance-admin',
-          role: 'ADMIN',
-        }),
-      );
-    });
-    await page.route('**/api/auth/me', async (route) => {
-      await route.fulfill({
-        json: {
-          user: {
-            id: 'admin-1',
-            username: 'admin',
-            displayName: 'Acceptance Admin',
-            avatarSeed: 'acceptance-admin',
-            role: 'ADMIN',
-          },
-        },
-      });
+    page.on('request', (request) => {
+      const pathname = new URL(request.url()).pathname;
+      if (
+        request.method() === 'POST' &&
+        /^\/api\/vm\/sources\/(?:[^/]+\/sync|sync-all)$/.test(pathname)
+      ) {
+        manualSyncRequests += 1;
+      }
     });
 
+    await page.route('**/api/vm/sources/*/sync', async (route) => {
+      if (failNextSync) {
+        failNextSync = false;
+        await route.abort('failed');
+        return;
+      }
+      if (deferNextSync) {
+        deferNextSync = false;
+        signalSyncStarted();
+        await syncResponseGate;
+      }
+      await route.continue();
+    });
+
+    await page.goto('/dashboard/virtual-machines/sources');
+    await page.getByRole('button', { name: 'Add vCenter' }).click();
+    const createDialog = page.getByRole('dialog', { name: 'Add vCenter Source' });
+    const createFields = createDialog.getByRole('textbox');
+    await createFields.nth(0).fill(sourceName);
+    await createFields.nth(1).fill(firstEndpoint);
+    await createFields.nth(2).fill('svc-acceptance');
+    await createFields.nth(3).fill('synthetic-acceptance-password');
+    await createDialog.getByRole('button', { name: 'Test', exact: true }).click();
+    await expect(createDialog.getByText('Connection Verified', { exact: true })).toBeVisible();
+    expect(manualSyncRequests).toBe(0);
+    await createDialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('vCenter source created', { exact: true })).toBeVisible();
+    expect(manualSyncRequests).toBe(0);
+    const sourceRow = page.getByRole('table').getByRole('row').filter({ hasText: sourceName });
+    await expect(sourceRow.getByText(sourceName, { exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: `Edit ${sourceName}` }).click();
+    const editDialog = page.getByRole('dialog', { name: 'Edit vCenter Source' });
+    await expect(
+      editDialog.getByText('Metadata-only change; saved credentials will be preserved', { exact: true }),
+    ).toBeVisible();
+    await editDialog.getByRole('textbox').nth(4).fill('Metadata-only update');
+    await editDialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('vCenter source updated', { exact: true }).last()).toBeVisible();
+    expect(manualSyncRequests).toBe(0);
+
+    await page.getByRole('link', { name: `View ${sourceName}` }).click();
+    await expect(page).toHaveURL(/\/sources\/manage\/[0-9a-f-]+$/i);
+    const syncButton = page.getByRole('button', { name: 'Sync this source' });
+    await syncButton.click();
+    await expect(
+      page.getByRole('region', { name: 'Latest vCenter pull results' })
+        .getByText('Could not synchronize this source. Retry or check the API connection.', { exact: true }),
+    ).toBeVisible();
+
+    deferNextSync = true;
+    syncResponseGate = new Promise<void>((resolve) => {
+      releaseSyncResponse = resolve;
+    });
+    syncStarted = new Promise<void>((resolve) => {
+      signalSyncStarted = resolve;
+    });
+    try {
+      await syncButton.click();
+      await syncStarted;
+      await expect(syncButton).toBeDisabled();
+      expect(manualSyncRequests).toBe(2);
+    } finally {
+      releaseSyncResponse();
+    }
+    const singlePullResults = page.getByRole('region', { name: 'Latest vCenter pull results' });
+    const singleSourceResult = singlePullResults.getByRole('group', { name: `${sourceName} pull completed` });
+    await expect(singleSourceResult).toBeVisible();
+    await expect(singleSourceResult.getByText(`Synced 2 VMs from ${sourceName}`, { exact: true })).toBeVisible();
+    await expect(singleSourceResult.getByRole('definition')).toHaveCount(6);
+    await expect(singleSourceResult.getByRole('definition').nth(0)).toHaveText('2');
+    await expect(singleSourceResult.getByRole('definition').nth(2)).toHaveText('0');
+
+    await page.getByRole('button', { name: 'Back to vCenter Sources' }).click();
+    await expect(page).toHaveURL(/\/dashboard\/virtual-machines\/sources$/);
+    await page.getByRole('button', { name: `Edit ${sourceName}` }).click();
+    const connectionEditDialog = page.getByRole('dialog', { name: 'Edit vCenter Source' });
+    await connectionEditDialog.getByRole('textbox').nth(1).fill(changedEndpoint);
+    await connectionEditDialog.getByRole('textbox').nth(2).fill('svc-acceptance-new');
+    await connectionEditDialog.getByRole('textbox').nth(3).fill('synthetic-acceptance-password-new');
+    await expect(
+      connectionEditDialog.getByText('Please test the connection with the current endpoint and credentials before saving', { exact: true }),
+    ).toBeVisible();
+    await connectionEditDialog.getByRole('button', { name: 'Test', exact: true }).click();
+    await expect(connectionEditDialog.getByText('Connection Verified', { exact: true })).toBeVisible();
+    await expect(connectionEditDialog.getByText('Ready to save', { exact: true })).toBeVisible();
+    expect(manualSyncRequests).toBe(2);
+    await connectionEditDialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('vCenter source updated', { exact: true }).last()).toBeVisible();
+    expect(manualSyncRequests).toBe(2);
+
+    await page.getByRole('button', { name: `More actions for ${sourceName}` }).click();
+    await page.getByRole('menuitem', { name: 'Sync' }).click();
+    await expect(
+      page.getByRole('region', { name: 'Latest vCenter pull results' })
+        .getByRole('group', { name: `${sourceName} pull completed` })
+        .getByText(`Synced 2 VMs from ${sourceName}`, { exact: true }),
+    ).toBeVisible();
+    expect(manualSyncRequests).toBe(3);
+
+    await expect(
+      sourceRow.getByRole('status', { name: 'Source health: Healthy' }),
+    ).toBeVisible();
+    await page.getByRole('button', { name: `More actions for ${sourceName}` }).click();
+    await page.getByRole('menuitem', { name: 'Archive' }).click();
+    const archiveDialog = page.getByRole('dialog', { name: 'Archive Source' });
+    await archiveDialog.getByRole('button', { name: 'Archive', exact: true }).click();
+    await expect(sourceRow.getByText('Archived', { exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: `More actions for ${sourceName}` }).click();
+    await page.getByRole('menuitem', { name: 'Restore' }).click();
+    await expect(
+      page
+        .getByRole('row', { name: sourceName, exact: false })
+        .getByRole('status', { name: 'Source health: Ready to sync' }),
+    ).toBeVisible();
+    expect(manualSyncRequests).toBe(3);
+
+    await page.goto('/dashboard/audit-logs');
+    await page.getByPlaceholder('Search logs by user, action, or details...').fill(sourceName);
+    for (const action of ['Create Source', 'Update Source', 'Vcenter Sync', 'Archive Source', 'Restore Source']) {
+      await expect(
+        page.getByRole('table').getByText(action, { exact: true }).first(),
+      ).toBeVisible();
+    }
+    await expect(
+      page.getByRole('table').getByText('Update Source', { exact: true }),
+    ).toHaveCount(2);
+  });
+});
+
+test.describe('manual vCenter pull outcomes', () => {
+  test.use({ storageState: 'playwright/.auth/admin.json' });
+
+  test('shows per-source results and failures after pulling active sources', async ({ page }) => {
     await page.route('**/api/vm/sources', async (route) => {
-      if (route.request().method() === 'GET') {
-        await route.fulfill({ json: [source] });
+      if (route.request().method() !== 'GET') {
+        await route.continue();
         return;
       }
 
-      if (route.request().method() === 'POST') {
-        const body = route.request().postDataJSON() as {
-          name?: string;
-          endpoint?: string;
-          syncInterval?: number;
-          notes?: string;
-        };
-        source = {
-          ...source,
-          name: body.name ?? source.name,
-          endpoint: body.endpoint ?? source.endpoint,
-          syncInterval: body.syncInterval ?? source.syncInterval,
-          notes: body.notes ?? source.notes,
-          id: 'source-v1-1',
-          hasCredential: true,
-          status: 'READY_TO_SYNC',
-        };
-        await route.fulfill({ json: source });
-        return;
-      }
-
-      await route.continue();
-    });
-    await page.route('**/api/vm/sources/test-connection', async (route) => {
-      connectionTests += 1;
       await route.fulfill({
-        json: {
-          success: true,
-          message: 'Connected to vcenter.acceptance.local successfully',
-          version: '8.0',
-        },
-      });
-    });
-    await page.route('**/api/vm/sources/source-v1-1*', async (route) => {
-      const method = route.request().method();
-      if (method === 'PATCH') {
-        const body = route.request().postDataJSON() as Record<string, unknown>;
-        if (route.request().url().includes('/archive')) {
-          source = { ...source, status: 'ARCHIVED' };
-        } else if (route.request().url().includes('/restore')) {
-          source = { ...source, status: 'READY_TO_SYNC' };
-        } else {
-          metadataUpdateBody = body;
-          source = { ...source, ...body } as typeof source;
-        }
-        await route.fulfill({ json: source });
-        return;
-      }
-      await route.continue();
-    });
-    await page.route('**/api/vm/sources/source-v1-1/archive', async (route) => {
-      source = { ...source, status: 'ARCHIVED' };
-      await route.fulfill({ json: source });
-    });
-    await page.route('**/api/vm/sources/source-v1-1/restore', async (route) => {
-      source = { ...source, status: 'READY_TO_SYNC' };
-      await route.fulfill({ json: source });
-    });
-    await page.route('**/api/vm/sources/source-v1-1/sync', async (route) => {
-      await route.fulfill({
-        json: { success: true, message: 'Synced 2 VMs from acceptance-vcenter' },
-      });
-    });
-    await page.route('**/api/audit-logs**', async (route) => {
-      await route.fulfill({
-        json: {
-          data: [
-            { id: 'audit-1', action: 'RESTORE_SOURCE', targetId: source.id, details: 'Restored vCenter source', timestamp: new Date().toISOString(), user: null, ipAddress: null },
-            { id: 'audit-2', action: 'ARCHIVE_SOURCE', targetId: source.id, details: 'Archived vCenter source', timestamp: new Date().toISOString(), user: null, ipAddress: null },
-            { id: 'audit-3', action: 'VCENTER_SYNC', targetId: source.id, details: 'Manual sync of vCenter source', timestamp: new Date().toISOString(), user: null, ipAddress: null },
-            { id: 'audit-4', action: 'UPDATE_SOURCE', targetId: source.id, details: 'Updated vCenter source', timestamp: new Date().toISOString(), user: null, ipAddress: null },
-            { id: 'audit-5', action: 'CREATE_SOURCE', targetId: source.id, details: 'Created vCenter source', timestamp: new Date().toISOString(), user: null, ipAddress: null },
-          ],
-          meta: { total: 5, page: 1, limit: 20, totalPages: 1 },
-          summary: {
-            totalEvents: 5,
-            todayEvents: 5,
-            deleteEvents: 0,
-            uniqueActors: 1,
-            scope: 'all events matching the current filters',
+        json: [
+          {
+            id: 'source-prod',
+            name: 'vcenter-prod',
+            version: '8.0',
+            endpoint: 'https://vcenter-prod.uat',
+            hasCredential: true,
+            vmCount: 100,
+            status: 'HEALTHY',
+            syncInterval: '15',
+            lastSyncAt: null,
           },
+          {
+            id: 'source-uat',
+            name: 'vcenter-uat',
+            version: '8.0',
+            endpoint: 'https://vcenter-uat.uat',
+            hasCredential: true,
+            vmCount: 100,
+            status: 'READY_TO_SYNC',
+            syncInterval: '30',
+            lastSyncAt: null,
+          },
+        ],
+      });
+    });
+
+    await page.route('**/api/vm/sources/sync-all', async (route) => {
+      await route.fulfill({
+        json: {
+          success: false,
+          message: 'Pulled 1 source; 1 source failed.',
+          successCount: 1,
+          failedCount: 1,
+          staleCount: 0,
+          sourceResults: [
+            {
+              sourceId: 'source-prod',
+              sourceName: 'vcenter-prod',
+              success: true,
+              message: 'Pulled 1 source: vcenter-prod.',
+              outcomes: {
+                new: 1,
+                changed: 2,
+                unchanged: 95,
+                missing: 1,
+                returned: 1,
+                incompleteDetails: 1,
+              },
+            },
+            {
+              sourceId: 'source-uat',
+              sourceName: 'vcenter-uat',
+              success: false,
+              message: 'Connection to vcenter-uat failed. Retry the pull.',
+              outcomes: {
+                new: 0,
+                changed: 0,
+                unchanged: 0,
+                missing: 0,
+                returned: 0,
+                incompleteDetails: 0,
+              },
+            },
+          ],
         },
       });
     });
 
     await page.goto('/dashboard/virtual-machines/sources');
-    await expect(page.getByText('acceptance-vcenter', { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('heading', { name: 'vCenter Connections', exact: true }),
+    ).toBeVisible();
+    await page.getByRole('button', { name: 'Pull from all active sources' }).click();
 
-    await page.getByRole('button', { name: 'Add vCenter' }).click();
-    const createDialog = page.getByRole('dialog', { name: 'Add vCenter Source' });
-    const createFields = createDialog.getByRole('textbox');
-    await createFields.nth(0).fill('acceptance-vcenter');
-    await createFields.nth(1).fill('https://vcenter.acceptance.local');
-    await createFields.nth(2).fill('svc-acceptance');
-    await createFields.nth(3).fill('test-password');
-    await createDialog.getByRole('button', { name: 'Test', exact: true }).click();
-    await expect(createDialog.getByText('Connection Verified', { exact: true })).toBeVisible();
-    await createDialog.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(page.getByText('vCenter source created', { exact: true })).toBeVisible();
+    const results = page.getByRole('region', { name: 'Latest vCenter pull results' });
+    await expect(results).toBeVisible();
+    await expect(
+      results.getByRole('group', { name: 'vcenter-prod pull completed' }),
+    ).toBeVisible();
+    await expect(
+      results.getByRole('group', { name: 'vcenter-uat pull failed' }),
+    ).toBeVisible();
+    const productionOutcomes = results
+      .getByRole('group', { name: 'vcenter-prod pull completed' })
+      .getByRole('definition');
+    await expect(productionOutcomes).toHaveCount(6);
+    await expect(productionOutcomes.nth(0)).toHaveText('1');
+    await expect(productionOutcomes.nth(1)).toHaveText('2');
+    await expect(productionOutcomes.nth(3)).toHaveText('1');
+    await expect(productionOutcomes.nth(4)).toHaveText('1');
+    await expect(productionOutcomes.nth(5)).toHaveText('1');
+    await expect(
+      results.getByText('Connection to vcenter-uat failed. Retry the pull.', { exact: true }),
+    ).toBeVisible();
+  });
+});
 
-    await page.getByRole('button', { name: 'Edit acceptance-vcenter' }).click();
-    const editDialog = page.getByRole('dialog', { name: 'Edit vCenter Source' });
-    await expect(editDialog.getByPlaceholder('Leave blank to preserve saved password')).toHaveValue('');
-    await editDialog.getByRole('textbox').nth(4).fill('Metadata-only update');
-    await expect(editDialog.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
-    await editDialog.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(page.getByText('vCenter source updated', { exact: true }).last()).toBeVisible();
-    expect(metadataUpdateBody).toMatchObject({ notes: 'Metadata-only update' });
+test.describe('vCenter pull permissions', () => {
+  test.use({ storageState: 'playwright/.auth/viewer.json' });
 
-    await page.getByRole('button', { name: 'Edit acceptance-vcenter' }).click();
-    const connectionEditDialog = page.getByRole('dialog', { name: 'Edit vCenter Source' });
-    await connectionEditDialog.getByRole('textbox').nth(1).fill('https://vcenter-new.acceptance.local');
-    await connectionEditDialog.getByRole('textbox').nth(2).fill('svc-new');
-    await connectionEditDialog.getByRole('textbox').nth(3).fill('new-password');
-    await expect(connectionEditDialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
-    await connectionEditDialog.getByRole('button', { name: 'Test', exact: true }).click();
-    await expect(connectionEditDialog.getByText('Connection Verified', { exact: true })).toBeVisible();
-    await connectionEditDialog.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(page.getByText('vCenter source updated', { exact: true }).last()).toBeVisible();
-    expect(connectionTests).toBe(2);
+  test('hides pull actions and rejects a direct source-pull request for Viewers', async ({ page }) => {
+    const sourcesResponse = page.waitForResponse((response) =>
+      response.url().endsWith('/api/vm/sources') &&
+      response.request().method() === 'GET',
+    );
+    await page.goto('/dashboard/virtual-machines/sources');
+    const sources = await (await sourcesResponse).json() as Array<{
+      id: string;
+      status: string;
+    }>;
 
-    await page.getByRole('button', { name: 'More actions for acceptance-vcenter' }).click();
-    await page.getByRole('menuitem', { name: 'Sync' }).click();
-    await expect(page.getByText('Synced 2 VMs from acceptance-vcenter', { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('heading', { name: 'vCenter Connections', exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: 'Pull from all active sources' }),
+    ).toHaveCount(0);
+    await expect(page.getByRole('menuitem', { name: 'Sync', exact: true })).toHaveCount(0);
 
-    await page.getByRole('button', { name: 'More actions for acceptance-vcenter' }).click();
-    await page.getByRole('menuitem', { name: 'Archive' }).click();
-    const archiveDialog = page.getByRole('dialog', { name: 'Archive Source' });
-    await archiveDialog.getByRole('button', { name: 'Archive', exact: true }).click();
-    await expect(page.getByText('Archived', { exact: true })).toBeVisible();
+    const activeSource = sources.find((source) => source.status !== 'ARCHIVED');
+    expect(activeSource).toBeDefined();
+    if (!activeSource) throw new Error('Expected a configured active vCenter source.');
 
-    await page.getByRole('button', { name: 'More actions for acceptance-vcenter' }).click();
-    await page.getByRole('menuitem', { name: 'Restore' }).click();
-    await expect(page.getByText('Ready to sync', { exact: true })).toBeVisible();
-
-    await page.goto('/dashboard/audit-logs');
-    for (const action of ['Create Source', 'Update Source', 'Vcenter Sync', 'Archive Source', 'Restore Source']) {
-      await expect(page.getByRole('table').getByText(action, { exact: true })).toBeVisible();
-    }
+    const response = await page.evaluate(async (sourceId) => {
+      const result = await fetch(`/api/vm/sources/${sourceId}/sync`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      return result.status;
+    }, activeSource.id);
+    expect(response).toBe(403);
   });
 });

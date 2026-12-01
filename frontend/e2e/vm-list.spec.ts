@@ -17,7 +17,7 @@ test.describe('Virtual Machines List Spec', () => {
     // Click Active Tab
     await page.getByRole('button', { name: 'Active' }).click();
     await expect(page).toHaveURL(/view=ACTIVE/);
-    await expect(page.getByRole('columnheader', { name: 'System Name' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'VM-PROD-01.infrapilot.local', exact: true })).toBeVisible();
 
     // Click Orphaned Tab
     await page.getByRole('button', { name: 'Orphaned' }).click();

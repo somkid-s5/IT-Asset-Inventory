@@ -24,22 +24,55 @@ jobs:
 
   backend:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: asset_inventory_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d asset_inventory_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/asset_inventory_ci?schema=public
+      JWT_SECRET: ci-only-jwt-secret-for-ephemeral-tests
+      CREDENTIAL_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      COOKIE_SECURE: 'false'
     steps:
       - uses: actions/checkout@v4
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24.22.3'
           cache: 'npm'
           cache-dependency-path: backend/package-lock.json
       - name: Install dependencies
         run: cd backend && npm ci
+      - name: Check production dependency advisories
+        run: cd backend && npm audit --omit=dev --audit-level=low
+      - name: Check all dependency advisories
+        run: cd backend && npm audit --audit-level=moderate
       - name: Generate Prisma Client
         run: cd backend && npx prisma generate
+      - name: Apply migrations to a clean database
+        run: cd backend && npx prisma migrate deploy
+      - name: Check schema and approved database-only constraints
+        run: cd backend && node scripts/verify-schema-drift.cjs
       - name: Build
         run: cd backend && npm run build
       - name: Lint
         run: cd backend && npm run lint
+      - name: Tests
+        run: cd backend && npm run test:ci
+      - name: Test API load acceptance helpers
+        run: cd backend && node --test ../scripts/api-load-acceptance.test.mjs
+      - name: API and database concurrency acceptance
+        run: cd backend && node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config ./test/jest-e2e.json --runInBand
 
   frontend:
     runs-on: ubuntu-latest
@@ -48,12 +81,214 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24.22.3'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
       - name: Install dependencies
         run: cd frontend && npm ci
+      - name: Check production dependency advisories
+        run: cd frontend && npm audit --omit=dev --audit-level=low
+      - name: Check all dependency advisories
+        run: cd frontend && npm audit --audit-level=moderate
       - name: Build
         run: cd frontend && npm run build
       - name: Lint
         run: cd frontend && npm run lint
+      - name: Unit and component tests
+        run: cd frontend && npm run test:unit
+
+  browser-acceptance:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: asset_inventory_acceptance_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d asset_inventory_acceptance_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      CI: true
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/asset_inventory_acceptance_e2e?schema=public
+      DEFAULT_ADMIN_PASSWORD: ci-Admin-Password-2026!
+      DEFAULT_EDITOR_PASSWORD: ci-Editor-Password-2026!
+      DEFAULT_VIEWER_PASSWORD: ci-Viewer-Password-2026!
+      PLAYWRIGHT_BASE_URL: http://127.0.0.1:3000
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+          cache: 'npm'
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+      - name: Install backend dependencies
+        run: cd backend && npm ci
+      - name: Install frontend dependencies
+        run: cd frontend && npm ci
+      - name: Create isolated test environment
+        run: |
+          cat > .env <<'EOF'
+          NODE_ENV=development
+          DATABASE_URL=postgresql://ci:ci@localhost:5432/asset_inventory_acceptance_e2e?schema=public
+          JWT_SECRET=ci-only-jwt-secret-for-ephemeral-e2e
+          CREDENTIAL_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          COOKIE_SECURE=false
+          FRONTEND_URL=http://localhost:3000
+          PORT=3001
+          DEFAULT_ADMIN_PASSWORD=ci-Admin-Password-2026!
+          DEFAULT_EDITOR_PASSWORD=ci-Editor-Password-2026!
+          DEFAULT_VIEWER_PASSWORD=ci-Viewer-Password-2026!
+          ALLOW_DEVELOPMENT_SEED=true
+          VCENTER_MOCK_ENABLED=true
+          VCENTER_ALLOWED_HOSTS=localhost,127.0.0.1,vcenter.mock,vcenter-new.mock
+          NEXT_PUBLIC_API_URL=/api
+          EOF
+      - name: Generate client, migrate, and seed disposable fixtures
+        run: |
+          cd backend
+          npx prisma generate
+          npx prisma migrate deploy
+          npx prisma db seed
+          npm run generate:dense -- --database-url "$DATABASE_URL"
+          npm run verify:dense -- --database-url "$DATABASE_URL"
+      - name: Build application services
+        run: |
+          cd backend && npm run build
+          cd ../frontend && npm run build
+      - name: Install Chromium
+        run: cd frontend && npx playwright install --with-deps chromium
+      - name: Start backend and frontend
+        run: |
+          cd backend
+          npx dotenv -e ../.env -- npm run start:prod > /tmp/asset-backend.log 2>&1 &
+          cd ../frontend
+          npm run dev -- --hostname 127.0.0.1 > /tmp/asset-frontend.log 2>&1 &
+      - name: Wait for readiness
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:3001/api/health/ready >/dev/null && \
+               curl --fail --silent http://127.0.0.1:3000/login >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          tail -n 200 /tmp/asset-backend.log || true
+          tail -n 200 /tmp/asset-frontend.log || true
+          exit 1
+      - name: Run authenticated browser acceptance suite
+        run: cd frontend && npm run test:e2e
+      - name: Verify dense fixture after browser flows
+        run: cd backend && npm run verify:dense -- --database-url "$DATABASE_URL"
+
+  deployment-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify backup archive validation and failure cleanup
+        run: bash scripts/backup-db.contract.test.sh
+      - name: Verify production Compose secrets and reject placeholders
+        run: pwsh -File scripts/verify-production-compose-ci.ps1
+      - name: Build production backend image
+        run: docker build --tag asset-inventory-backend-ci ./backend
+      - name: Verify non-root runtime image
+        shell: pwsh
+        run: |
+          $runtimeUser = docker image inspect --format '{{.Config.User}}' asset-inventory-backend-ci
+          if ($LASTEXITCODE -ne 0 -or $runtimeUser -ne 'node') {
+            throw "Backend runtime image must run as node; found '$runtimeUser'."
+          }
+
+  production-compose-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate isolated Compose secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          compose_env="$RUNNER_TEMP/sysops-production-smoke.env"
+          umask 077
+          cat > "$compose_env" <<EOF
+          POSTGRES_USER=sysops_ci
+          POSTGRES_PASSWORD=$(openssl rand -hex 32)
+          POSTGRES_DB=sysops_acceptance
+          JWT_SECRET=$(openssl rand -hex 32)
+          CREDENTIAL_ENCRYPTION_KEY=$(openssl rand -hex 32)
+          BOOTSTRAP_SECRET=$(openssl rand -hex 32)
+          APP_HOST=localhost
+          APP_BIND_ADDRESS=127.0.0.1
+          FRONTEND_URL=https://localhost
+          NEXT_PUBLIC_API_URL=/api
+          VCENTER_ALLOWED_HOSTS=vcenter.mock,vcenter-new.mock
+          EOF
+          chmod 600 "$compose_env"
+          echo "COMPOSE_ENV_FILE=$compose_env" >> "$GITHUB_ENV"
+      - name: Verify production Compose configuration
+        run: pwsh -NoProfile -File scripts/verify-production-compose.ps1 -EnvFile "$COMPOSE_ENV_FILE"
+      - name: Build and start the production HTTPS stack
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose --env-file "$COMPOSE_ENV_FILE" run --rm --no-deps --entrypoint sh --user 0:0 uploads-permissions -ec 'printf legacy-upload > /uploads/legacy-root-owned.txt'
+          docker compose --env-file "$COMPOSE_ENV_FILE" up -d --build --wait
+          upload_owner=$(docker compose --env-file "$COMPOSE_ENV_FILE" exec -T backend stat -c %u /app/uploads/legacy-root-owned.txt)
+          test "$upload_owner" = 1000
+          docker compose --env-file "$COMPOSE_ENV_FILE" exec -T backend node -e "require('node:fs').writeFileSync('/app/uploads/runtime-write-check.txt', 'runtime-user-write-ok')"
+          curl --noproxy '*' --fail --silent --show-error --insecure https://localhost/api/health/ready >/dev/null
+      - name: Verify HTTPS bootstrap, secure cookie, and HTTP redirect
+        shell: bash
+        run: |
+          set -euo pipefail
+          headers="$RUNNER_TEMP/sysops-bootstrap-headers.txt"
+          body="$RUNNER_TEMP/sysops-bootstrap-body.json"
+          bootstrap_secret=$(sed -n 's/^BOOTSTRAP_SECRET=//p' "$COMPOSE_ENV_FILE")
+          payload='{"username":"release-admin","displayName":"Release Admin","password":"ci-Bootstrap-Password-2026!"}'
+          status=$(curl --noproxy '*' --silent --show-error --insecure -o "$body" -D "$headers" -w '%{http_code}' -H 'Content-Type: application/json' -H "x-bootstrap-key: $bootstrap_secret" --data "$payload" https://localhost/api/auth/bootstrap)
+          test "$status" = 201
+          grep -Eiq '^Set-Cookie: access_token=.*HttpOnly' "$headers"
+          grep -Eiq '^Set-Cookie: access_token=.*Secure' "$headers"
+          grep -Eiq '^Set-Cookie: access_token=.*SameSite=Lax' "$headers"
+          second_status=$(curl --noproxy '*' --silent --show-error --insecure -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -H "x-bootstrap-key: $bootstrap_secret" --data "$payload" https://localhost/api/auth/bootstrap)
+          test "$second_status" = 409
+          redirect_headers="$RUNNER_TEMP/sysops-redirect-headers.txt"
+          curl --noproxy '*' --silent --show-error -o /dev/null -D "$redirect_headers" http://localhost/
+          grep -Eiq '^HTTP/1\.[01] (301|308)' "$redirect_headers"
+          grep -Eiq '^Location: https://localhost/' "$redirect_headers"
+      - name: Verify database outage readiness and recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose --env-file "$COMPOSE_ENV_FILE" stop postgres
+          live_status=000
+          ready_status=000
+          for attempt in $(seq 1 20); do
+            live_status=$(curl --noproxy '*' --silent --show-error --insecure -o /dev/null -w '%{http_code}' https://localhost/api/health/live || true)
+            ready_status=$(curl --noproxy '*' --silent --show-error --insecure -o /dev/null -w '%{http_code}' https://localhost/api/health/ready || true)
+            if [[ "$live_status" = 200 && "$ready_status" = 503 ]]; then break; fi
+            sleep 1
+          done
+          test "$live_status" = 200
+          test "$ready_status" = 503
+          docker compose --env-file "$COMPOSE_ENV_FILE" up -d --wait postgres
+          ready_status=000
+          for attempt in $(seq 1 30); do
+            ready_status=$(curl --noproxy '*' --silent --show-error --insecure -o /dev/null -w '%{http_code}' https://localhost/api/health/ready || true)
+            if [[ "$ready_status" = 200 ]]; then break; fi
+            sleep 1
+          done
+          test "$ready_status" = 200
+      - name: Collect production runtime diagnostics
+        if: failure()
+        run: docker compose --env-file "$COMPOSE_ENV_FILE" logs --no-color --tail=150
+      - name: Stop isolated runtime while retaining its volume data
+        if: always()
+        run: docker compose --env-file "$COMPOSE_ENV_FILE" down --remove-orphans

@@ -1,12 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
-import { VmSourceStatus, type VmVCenterSource } from '@prisma/client';
+import { VmSourceStatus, type VmVCenterSource } from '../generated/prisma/client';
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { VmService } from './vm.service';
-
-type SourceLifecycleInternals = {
-  shouldAutoSyncSource(source: VmVCenterSource, now: Date): boolean;
-};
 
 const archivedSource: VmVCenterSource = {
   id: 'source-archived',
@@ -17,6 +13,8 @@ const archivedSource: VmVCenterSource = {
   encryptedPassword: null,
   syncInterval: 15,
   status: VmSourceStatus.ARCHIVED,
+  syncGeneration: 0,
+  lastSyncError: null,
   lastSyncAt: null,
   notes: null,
   createdByUserId: null,
@@ -25,16 +23,16 @@ const archivedSource: VmVCenterSource = {
 };
 
 describe('VmService vCenter source lifecycle contract', () => {
-  it('never schedules an archived source for automatic synchronization', () => {
+  it('does not expose an automatic synchronization worker', () => {
     const service = new VmService(
       {} as PrismaService,
       {} as CredentialsService,
     );
-    const internals = service as unknown as SourceLifecycleInternals;
 
-    expect(internals.shouldAutoSyncSource(archivedSource, new Date())).toBe(
-      false,
-    );
+    expect(service).not.toHaveProperty('onModuleInit');
+    expect(service).not.toHaveProperty('onModuleDestroy');
+    expect(service).not.toHaveProperty('autoSyncTimer');
+    expect(service).not.toHaveProperty('autoSyncTask');
   });
 
   it('rejects manual sync for an archived source before any connection attempt', async () => {

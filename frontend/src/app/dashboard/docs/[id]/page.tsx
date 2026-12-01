@@ -23,7 +23,7 @@ export default function ArticlePage() {
   const { id } = useParams();
   const router = useRouter();
   const { user } = useAuth();
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: `/dashboard/docs/${id}` });
   const [isEditing, setIsEditing] = useState(false);
 
   useEffect(() => {
@@ -46,13 +46,12 @@ export default function ArticlePage() {
   });
   const document = documentQuery.data;
   useEffect(() => {
-    if (isEditing) return;
     setHeader({
-      title: document?.title ?? "Document",
+      title: isEditing ? "Knowledge Base editor" : (document?.title ?? "Document"),
       breadcrumbs: [
         { label: "Workspace", href: "/dashboard" },
         { label: "Knowledge Base", href: "/dashboard/docs" },
-        { label: document?.title ?? "Document" },
+        { label: isEditing ? "Edit Document" : (document?.title ?? "Document") },
       ],
     });
     return () => setHeader(null);

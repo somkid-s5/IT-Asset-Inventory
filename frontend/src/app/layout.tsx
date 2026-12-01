@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
+import Script from 'next/script';
 import localFont from 'next/font/local';
 import './globals.css';
 import { AuthProvider } from '@/contexts/AuthContext';
@@ -39,6 +40,9 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
     <html lang="en" suppressHydrationWarning data-scroll-behavior="smooth">
+      <head>
+        <Script src="/unsaved-navigation-guard.js" strategy="beforeInteractive" />
+      </head>
       <body className={`${googleSans.variable} font-sans subpixel-antialiased selection:bg-primary/30`}>
         <HydrationMarker />
         {/* Skip Link for Accessibility */}

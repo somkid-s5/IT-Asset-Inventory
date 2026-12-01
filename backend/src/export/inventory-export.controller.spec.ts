@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { Role } from '@prisma/client';
+import { Role } from '../generated/prisma/client';
 import type { Response } from 'express';
 import { AuthService } from '../auth/auth.service';
 import { ROLES_KEY } from '../auth/roles.decorator';

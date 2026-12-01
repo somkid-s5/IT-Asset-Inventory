@@ -1,8 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
-import { ApplicationStatus } from '@prisma/client';
+import { ApplicationStatus } from '../generated/prisma/client';
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { DatabasesService } from './databases.service';
+import { installPrismaTransactionTestSupport } from '../../test/prisma-transaction-test-support';
 
 describe('DatabasesService relationship contract', () => {
   it('rejects a Logical Database link to a different Application environment', async () => {
@@ -18,6 +19,7 @@ describe('DatabasesService relationship contract', () => {
     const prisma = {
       applicationComponent: { findMany: applicationComponentFindMany },
     } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
     const databases = new DatabasesService(prisma, {} as CredentialsService);
     const internals = databases as unknown as {
       validateLogicalDatabaseComponentSelection(
@@ -49,6 +51,7 @@ describe('DatabasesService relationship contract', () => {
         ]),
       },
     } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
     const databases = new DatabasesService(prisma, {} as CredentialsService);
     const internals = databases as unknown as {
       validateLogicalDatabaseComponentSelection(
@@ -64,6 +67,42 @@ describe('DatabasesService relationship contract', () => {
     ).rejects.toThrow(
       'Archived Application Component component-archived-app cannot be newly selected.',
     );
+  });
+
+  it('rejects a Logical Database link into a No Database environment', async () => {
+    let componentLookup = 0;
+    const prisma = {
+      applicationComponent: {
+        findMany: jest.fn().mockImplementation(() => {
+          componentLookup += 1;
+          return Promise.resolve([
+            {
+              id: 'component-prod',
+              environment: {
+                id: 'environment-prod',
+                name: 'PROD',
+                noDatabase: componentLookup > 1,
+                application: { status: ApplicationStatus.ACTIVE },
+              },
+            },
+          ]);
+        }),
+      },
+    } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
+    const databases = new DatabasesService(prisma, {} as CredentialsService);
+    const internals = databases as unknown as {
+      validateLogicalDatabaseComponentSelection(
+        databaseEnvironment: string,
+        componentIds: string[],
+      ): Promise<void>;
+    };
+
+    await expect(
+      internals.validateLogicalDatabaseComponentSelection('PROD', [
+        'component-prod',
+      ]),
+    ).rejects.toThrow('No Database');
   });
 
   it('validates existing topology before accepting a Database environment change', async () => {
@@ -89,6 +128,7 @@ describe('DatabasesService relationship contract', () => {
         ]),
       },
     } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
     const databases = new DatabasesService(prisma, {} as CredentialsService);
 
     await expect(

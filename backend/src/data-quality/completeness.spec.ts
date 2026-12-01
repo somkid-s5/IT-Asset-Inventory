@@ -1,4 +1,4 @@
-import { VmDiscoveryState, VmLifecycleState } from '@prisma/client';
+import { VmDiscoveryState, VmLifecycleState } from '../generated/prisma/client';
 import {
   evaluateApplicationCompleteness,
   evaluateAssetCompleteness,

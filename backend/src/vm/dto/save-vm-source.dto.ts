@@ -24,12 +24,13 @@ export class SaveVmSourceDto {
   @IsString()
   password?: string;
 
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @Matches(/^([1-9]\d{0,3}|1[0-3]\d{3}|1440)\s*(min|mins|minute|minutes)$/i, {
     message: 'syncInterval must be between 1 and 1440 minutes.',
   })
-  syncInterval: string;
+  syncInterval?: string;
 
   @IsOptional()
   @IsString()

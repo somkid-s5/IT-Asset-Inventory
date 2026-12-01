@@ -1,6 +1,7 @@
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ApplicationsService } from './applications.service';
+import { installPrismaTransactionTestSupport } from '../../test/prisma-transaction-test-support';
 
 type ComponentCreateArgs = {
   data: {
@@ -10,7 +11,7 @@ type ComponentCreateArgs = {
   };
 };
 
-type ApplicationUpdateArgs = {
+type ApplicationCreateArgs = {
   data: {
     environments?: {
       create: Array<{
@@ -70,6 +71,7 @@ describe('ApplicationsService asset relationship classification', () => {
       },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
 
     const service = new ApplicationsService(prisma, {} as CredentialsService);
     jest
@@ -92,22 +94,15 @@ describe('ApplicationsService asset relationship classification', () => {
     ]);
   });
 
-  it('assigns only the first occurrence PRIMARY when rebuilding one Application', async () => {
-    let capturedUpdate: ApplicationUpdateArgs | undefined;
-    const applicationUpdate = jest.fn((args: ApplicationUpdateArgs) => {
-      capturedUpdate = args;
+  it('assigns only the first occurrence PRIMARY within a newly created Application', async () => {
+    let capturedCreate: ApplicationCreateArgs | undefined;
+    const applicationCreate = jest.fn((args: ApplicationCreateArgs) => {
+      capturedCreate = args;
       return Promise.resolve(projectedApplication);
     });
     const prisma = {
-      application: { update: applicationUpdate },
-      applicationComponent: {
-        findMany: jest
-          .fn()
-          .mockResolvedValue([
-            { id: 'old-component-1' },
-            { id: 'old-component-2' },
-          ]),
-      },
+      application: { create: applicationCreate },
+      applicationComponent: { findMany: jest.fn().mockResolvedValue([]) },
       applicationComponentAsset: { findMany: jest.fn().mockResolvedValue([]) },
       asset: {
         findMany: jest
@@ -118,15 +113,12 @@ describe('ApplicationsService asset relationship classification', () => {
       },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
 
     const service = new ApplicationsService(prisma, {} as CredentialsService);
-    jest
-      .spyOn(service, 'findOne')
-      .mockResolvedValue(projectedApplication as never);
-
-    await service.update(
-      'app-1',
+    await service.create(
       {
+        name: 'Example App',
         environments: [
           {
             name: 'PROD',
@@ -141,7 +133,7 @@ describe('ApplicationsService asset relationship classification', () => {
     );
 
     const components =
-      capturedUpdate?.data.environments?.create[0].components.create;
+      capturedCreate?.data.environments?.create[0].components.create;
     expect(components?.[0].assetLinks?.create[0]).toMatchObject({
       asset: { connect: { id: 'asset-shared-within-app' } },
       relationType: 'PRIMARY',

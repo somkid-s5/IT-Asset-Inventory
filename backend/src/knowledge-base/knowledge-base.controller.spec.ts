@@ -15,7 +15,7 @@ describe('KnowledgeBaseController uploads', () => {
       buffer: Buffer.from('<svg><script>alert(1)</script></svg>'),
     } as Express.Multer.File;
 
-    await expect(controller.uploadImage(file)).rejects.toThrow(
+    await expect(controller.uploadImage(file, { user: { id: 'user-1' } })).rejects.toThrow(
       'SVG is not allowed',
     );
   });
@@ -26,7 +26,7 @@ describe('KnowledgeBaseController uploads', () => {
       buffer: Buffer.from('not a PNG'),
     } as Express.Multer.File;
 
-    await expect(controller.uploadImage(file)).rejects.toThrow(
+    await expect(controller.uploadImage(file, { user: { id: 'user-1' } })).rejects.toThrow(
       'signature does not match',
     );
   });

@@ -11,7 +11,7 @@ test.describe('Knowledge Base List Features', () => {
     );
     await page.goto('/dashboard/docs');
     await recentDocumentsResponse;
-    await expect(page.getByRole('heading', { name: 'SysOps Knowledge Base' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Knowledge Base', exact: true })).toBeVisible();
   });
 
   test('should display article list and category chips', async ({ page }) => {

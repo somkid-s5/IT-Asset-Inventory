@@ -108,7 +108,7 @@ test.describe("Assets CRUD Operations", () => {
     await expect(row).toBeVisible();
 
     // 2. Edit Asset
-    const editBtn = row.getByRole("button", { name: "Edit Asset" });
+    const editBtn = row.getByRole("button", { name: `Edit ${assetName}`, exact: true });
     await editBtn.click();
 
     await expect(
@@ -132,12 +132,12 @@ test.describe("Assets CRUD Operations", () => {
     const modifiedRow = page.getByRole("row").filter({ hasText: modifiedName });
     await expect(modifiedRow).toBeVisible();
 
-    await modifiedRow.getByRole("button", { name: "Asset Actions" }).click();
+    await modifiedRow.getByRole("button", { name: `Actions for ${modifiedName}`, exact: true }).click();
     await page.getByRole("menuitem", { name: "View Details" }).click();
     await expect(page).toHaveURL(/\/dashboard\/assets\/[^/]+$/);
     await expect(
       page
-        .getByRole("main")
+        .getByRole("banner")
         .getByRole("heading", { name: modifiedName, exact: true }),
     ).toBeVisible();
     await expect(
@@ -156,9 +156,29 @@ test.describe("Assets CRUD Operations", () => {
       page.getByRole("status", { name: "Record status: Active" }),
     ).toBeVisible();
 
+    const assetListReload = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        response.request().method() === "GET" &&
+        url.pathname === "/api/assets" &&
+        !url.searchParams.has("q") &&
+        response.status() === 200
+      );
+    });
     await page.getByRole("button", { name: "Back to Assets" }).click();
     await expect(page).toHaveURL(/\/dashboard\/assets$/);
+    await assetListReload;
+    const modifiedAssetSearchResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        response.request().method() === "GET" &&
+        url.pathname === "/api/assets" &&
+        url.searchParams.get("q") === modifiedName &&
+        response.status() === 200
+      );
+    });
     await page.getByPlaceholder("Search assets...").fill(modifiedName);
+    await modifiedAssetSearchResponse;
     await expect(
       page.getByRole("row").filter({ hasText: modifiedName }),
     ).toBeVisible();
@@ -187,7 +207,7 @@ test.describe("Assets CRUD Operations", () => {
     await expect(modifiedRow).toBeVisible();
 
     // 3. Archive Asset
-    const menuBtn = modifiedRow.getByRole("button", { name: "Asset Actions" });
+    const menuBtn = modifiedRow.getByRole("button", { name: `Actions for ${modifiedName}`, exact: true });
     await menuBtn.click();
 
     await page.getByRole("menuitem", { name: "Archive Asset" }).click();
@@ -209,7 +229,7 @@ test.describe("Assets CRUD Operations", () => {
     await page.getByPlaceholder("Search assets...").fill("db-prod-01");
     const childRow = page.getByRole("row").filter({ hasText: "db-prod-01" });
     await expect(childRow).toBeVisible();
-    await childRow.getByRole("button", { name: "Edit Asset" }).click();
+    await childRow.getByRole("button", { name: "Edit db-prod-01", exact: true }).click();
 
     await page.getByRole("combobox", { name: "Parent Asset" }).click();
     await page
@@ -230,7 +250,7 @@ test.describe("Assets CRUD Operations", () => {
     await childRow.click();
     await expect(
       page
-        .getByRole("main")
+        .getByRole("banner")
         .getByRole("heading", { name: "db-prod-01", exact: true }),
     ).toBeVisible();
     const parentLink = page.getByRole("button", { name: /switch-edge-01/i });
@@ -238,7 +258,7 @@ test.describe("Assets CRUD Operations", () => {
     await parentLink.click();
     await expect(
       page
-        .getByRole("main")
+        .getByRole("banner")
         .getByRole("heading", { name: "switch-edge-01", exact: true }),
     ).toBeVisible();
 
@@ -248,7 +268,7 @@ test.describe("Assets CRUD Operations", () => {
     });
     const cleanupRow = page.getByRole("row").filter({ hasText: "db-prod-01" });
     await expect(cleanupRow).toBeVisible();
-    await cleanupRow.getByRole("button", { name: "Edit Asset" }).click();
+    await cleanupRow.getByRole("button", { name: "Edit db-prod-01", exact: true }).click();
     await page.getByRole("combobox", { name: "Parent Asset" }).click();
     await page.getByRole("option", { name: "No Parent (Standalone)" }).click();
     await page.getByRole("button", { name: "Save Changes" }).click();

@@ -13,7 +13,8 @@ import {
   Server,
   Users,
   Workflow,
-  ChevronLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
   Activity,
   BookOpen,
   ChevronDown,
@@ -193,12 +194,9 @@ export function AppSidebar({ collapsed, onToggleCollapsed, containerRef }: AppSi
           : "w-64 translate-x-0",
       )}
     >
-      <button
-        type="button"
-        onClick={onToggleCollapsed}
-        aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+      <div
         className={cn(
-          "flex h-16 w-full cursor-pointer items-center border-b border-sidebar-border/30 px-5 text-left transition-colors hover:bg-sidebar-accent/30",
+          "flex h-16 w-full items-center border-b border-sidebar-border/30 px-5 text-left",
           collapsed && "justify-center px-0",
         )}
       >
@@ -207,7 +205,7 @@ export function AppSidebar({ collapsed, onToggleCollapsed, containerRef }: AppSi
           tone="inverse"
           className="scale-90 origin-left"
         />
-      </button>
+      </div>
 
       <nav className="flex-1 space-y-6 overflow-y-auto py-4 px-3 custom-scrollbar">
         {renderSection("Workspace", operationsNavItems)}
@@ -239,19 +237,26 @@ export function AppSidebar({ collapsed, onToggleCollapsed, containerRef }: AppSi
 
       {/* Collapse Toggle Button */}
       <button
+        type="button"
         onClick={onToggleCollapsed}
         className={cn(
-          "absolute -right-[18px] top-24 z-50 hidden h-9 w-9 items-center justify-center rounded-xl border-2 border-primary/20 bg-card shadow-xl transition-all duration-300 hover:scale-105 hover:border-primary/50 hover:bg-accent active:scale-95 lg:flex",
-          collapsed && "rounded-full",
+          "absolute -right-[18px] top-24 z-50 hidden h-9 w-9 items-center justify-center rounded-xl border border-primary/25 bg-card text-primary shadow-lg transition-colors hover:border-primary/50 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 active:scale-95 lg:flex",
+          collapsed && "rounded-lg",
         )}
-        aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+        aria-label={
+          collapsed ? "Expand navigation sidebar" : "Collapse navigation sidebar"
+        }
+        title={
+          collapsed ? "Expand navigation sidebar" : "Collapse navigation sidebar"
+        }
+        aria-expanded={!collapsed}
+        aria-controls="app-sidebar"
       >
-        <ChevronLeft
-          className={cn(
-            "h-5 w-5 text-primary transition-transform duration-500",
-            collapsed && "rotate-180",
-          )}
-        />
+        {collapsed ? (
+          <PanelLeftOpen aria-hidden="true" className="h-4 w-4" />
+        ) : (
+          <PanelLeftClose aria-hidden="true" className="h-4 w-4" />
+        )}
       </button>
 
       {!collapsed ? (

@@ -2,6 +2,8 @@
 
 SysOps is an internal IT inventory registry for hardware assets, virtual machines, databases, credentials, and technical documentation. The product is intentionally focused on trustworthy inventory data; ticketing and SLA management are not included.
 
+สำหรับวิธีใช้ของทีม บทบาทผู้ใช้ การจัดการข้อมูลและความลับ และขั้นตอนดูแลระบบ อ่าน [คู่มือผู้ใช้และผู้ดูแลภาษาไทย](docs/คู่มือผู้ใช้และผู้ดูแล.md) ก่อนเริ่มใช้งานจริง
+
 ## Features
 
 - Asset, VM, and database inventory with controlled access
@@ -10,6 +12,18 @@ SysOps is an internal IT inventory registry for hardware assets, virtual machine
 - Dashboard summary for records that need review
 - Detailed encrypted inventory workbook export for team hand-off
 - Audit logging, encrypted credentials, JWT authentication, and role-based access control
+
+## Screenshots
+
+| Operations Dashboard | Asset Inventory |
+|:---:|:---:|
+| ![SysOps Dashboard](docs/images/dashboard.png) | ![Asset Inventory](docs/images/assets.png) |
+
+| Virtual Machines & vCenter Discovery |
+|:---:|
+| ![Virtual Machines](docs/images/virtual-machines.png) |
+
+*Screenshots captured from a local development instance running seeded sample data.*
 
 ## Stack
 
@@ -21,10 +35,10 @@ SysOps is an internal IT inventory registry for hardware assets, virtual machine
 
 ### Prerequisites
 
-- Node.js 20 LTS
+- Node.js 24.22.3 LTS
 - Docker Desktop with Docker Compose
 
-Confirm `node --version` reports `v20.x` before running project npm or Prisma commands.
+Confirm `node --version` reports `v24.22.3` before running project npm or Prisma commands.
 
 ### Configuration
 
@@ -75,11 +89,9 @@ Open `http://localhost:3000`; the API is available at `http://localhost:3001/api
 
 ### Internal HTTPS deployment
 
-The full `docker-compose.yml` stack places the UI and API behind Caddy on ports 80/443. Caddy issues an internal self-signed certificate for `APP_HOST`; on the team network, open `https://<server-ip>` and accept/install that certificate once. Set `APP_HOST` to the DNS name or IP used by the team before starting:
+For a team deployment, follow the [production deployment guide](docs/DEPLOYMENT_GUIDE.md). It uses `deploy/.env.production.example`, requires fresh production secrets, and does not enable development seed accounts. Do not reuse the local development `.env` for a team server.
 
-```powershell
-docker compose --env-file .env up -d --build
-```
+Caddy issues a certificate from its persisted internal CA. Install the public root certificate on managed client devices using the deployment guide before users connect; do not bypass certificate warnings or distribute the CA private key.
 
 The first administrator is created once through `POST /api/auth/bootstrap` with the `x-bootstrap-key` header set to `BOOTSTRAP_SECRET`. Subsequent self-registration is rejected; create additional users from the Admin Users screen.
 
@@ -99,13 +111,14 @@ Do not use `docker compose down -v`; the `postgres_test_data` named volume conta
 Set-Location backend
 npm run build
 npm run lint
-npm test -- --runInBand
-npm run test:e2e
+npm run test:ci
+npm run test:e2e  # Requires an isolated database and API configuration
 
 Set-Location ..\frontend
 npm run lint
+npm run test:unit
 npm run build
-npm run test:e2e
+npm run test:e2e  # Requires the API, PostgreSQL, and frontend test configuration
 ```
 
-For release checks, backup procedures, migration notes, and post-deployment verification, see [production-readiness.md](docs/production-readiness.md).
+For the latest acceptance results and remaining team-deployment gates, see [release readiness checked through 2026-11-17](docs/release-readiness-2026-11-17.md). For install/upgrade/HTTPS steps, see the [deployment guide](docs/DEPLOYMENT_GUIDE.md); for recovery, see the [backup and recovery contract](docs/backup-recovery.md).

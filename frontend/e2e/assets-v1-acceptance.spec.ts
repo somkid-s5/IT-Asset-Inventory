@@ -82,7 +82,7 @@ test.describe("Asset V1 acceptance - operational journey", () => {
 
     await expect(
       page
-        .getByRole("main")
+        .getByRole("banner")
         .getByRole("heading", { name: assetName, exact: true }),
     ).toBeVisible();
     const relationships = page.locator("section").filter({
@@ -95,7 +95,7 @@ test.describe("Asset V1 acceptance - operational journey", () => {
     await expect(relationships.getByText("Primary", { exact: true })).toBeVisible();
     await expect(relationships.getByText("Shared", { exact: true })).toBeVisible();
 
-    const hostAccordion = page.getByRole("button", { name: /10\.250\.1\.10/ });
+    const hostAccordion = page.getByRole("button", { name: /^(?:Primary )?Host 10\.250\.1\.10\b/ });
     await expect(hostAccordion).toBeVisible();
     if ((await hostAccordion.getAttribute("aria-expanded")) !== "true") {
       await hostAccordion.click();
@@ -106,7 +106,7 @@ test.describe("Asset V1 acceptance - operational journey", () => {
     await expect(page.getByText("e2e-host-ops", { exact: true })).toBeVisible();
 
     const managementAccordion = page.getByRole("button", {
-      name: /10\.250\.1\.11/,
+      name: /^(?:Primary )?Management 10\.250\.1\.11\b/,
     });
     await managementAccordion.click();
     await expect(
@@ -117,7 +117,7 @@ test.describe("Asset V1 acceptance - operational journey", () => {
     await page.getByPlaceholder("Search assets...").fill(assetName);
     row = page.getByRole("row").filter({ hasText: assetName });
     await row
-      .getByRole("button", { name: "Asset Actions" })
+      .getByRole("button", { name: `Actions for ${assetName}`, exact: true })
       .click({ force: true });
     await page.getByRole("menuitem", { name: "Archive Asset" }).click({
       force: true,
@@ -132,7 +132,7 @@ test.describe("Asset V1 acceptance - operational journey", () => {
     row = page.getByRole("row").filter({ hasText: assetName });
     await expect(row).toBeVisible();
     await row
-      .getByRole("button", { name: "Asset Actions" })
+      .getByRole("button", { name: `Actions for ${assetName}`, exact: true })
       .click({ force: true });
     await page.getByRole("menuitem", { name: "Restore Asset" }).click({
       force: true,
@@ -152,10 +152,10 @@ test.describe("Asset V1 acceptance - operational journey", () => {
     await expect(relationships.getByText("Primary", { exact: true })).toBeVisible();
     await expect(relationships.getByText("Shared", { exact: true })).toBeVisible();
     await expect(
-      page.getByRole("button", { name: /10\.250\.1\.10/ }),
+      page.getByRole("button", { name: /^(?:Primary )?Host 10\.250\.1\.10\b/ }),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: /10\.250\.1\.11/ }),
+      page.getByRole("button", { name: /^(?:Primary )?Management 10\.250\.1\.11\b/ }),
     ).toBeVisible();
 
     // Leave the generated record archived so repeated acceptance runs do not pollute active inventory.
@@ -163,7 +163,7 @@ test.describe("Asset V1 acceptance - operational journey", () => {
     await page.getByPlaceholder("Search assets...").fill(assetName);
     row = page.getByRole("row").filter({ hasText: assetName });
     await row
-      .getByRole("button", { name: "Asset Actions" })
+      .getByRole("button", { name: `Actions for ${assetName}`, exact: true })
       .click({ force: true });
     await page.getByRole("menuitem", { name: "Archive Asset" }).click({
       force: true,

@@ -1,13 +1,18 @@
 import {
+  ConflictException,
   Injectable,
   NotFoundException,
   BadRequestException,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
 } from '@nestjs/common';
-import { AuditAction } from '@prisma/client';
+import { AssetStatus, AuditAction } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { assertLifecycleWriteAllowed } from '../common/lifecycle-policy';
 import * as fs from 'fs';
 import * as path from 'path';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 
 const UPLOAD_DIR = path.join(process.cwd(), 'uploads', 'assets');
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
@@ -64,8 +69,25 @@ function hasSignature(mimetype: string, buffer: Buffer): boolean {
   }
 }
 
+function isPathWithin(root: string, candidate: string, allowRoot = false) {
+  const relative = path.relative(root, candidate);
+  return (
+    (allowRoot && relative === '') ||
+    (relative !== '' &&
+      relative !== '..' &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative))
+  );
+}
+
 @Injectable()
-export class AssetAttachmentsService {
+export class AssetAttachmentsService
+  implements OnModuleInit, OnModuleDestroy
+{
+  private readonly logger = new Logger(AssetAttachmentsService.name);
+  private cleanupTimer?: NodeJS.Timeout;
+  private readonly cleanupTasks = new Set<Promise<void>>();
+
   constructor(private prisma: PrismaService) {
     // Ensure upload directory exists
     if (!fs.existsSync(UPLOAD_DIR)) {
@@ -73,10 +95,30 @@ export class AssetAttachmentsService {
     }
   }
 
+  onModuleInit() {
+    this.cleanupTimer = setInterval(() => {
+      this.startAttachmentCleanup();
+    }, 5 * 60 * 1000);
+    this.cleanupTimer.unref();
+    this.startAttachmentCleanup();
+  }
+
+  async onModuleDestroy() {
+    if (this.cleanupTimer) clearInterval(this.cleanupTimer);
+    await Promise.all(this.cleanupTasks);
+  }
+
+  private startAttachmentCleanup() {
+    const task = this.cleanupPendingAttachments();
+    this.cleanupTasks.add(task);
+    void task.finally(() => this.cleanupTasks.delete(task));
+  }
+
   async saveAttachment(
     assetId: string,
     file: Express.Multer.File,
     userId: string,
+    requestIdempotencyKey?: string,
   ) {
     if (!file?.buffer) {
       throw new BadRequestException('A file is required');
@@ -86,8 +128,14 @@ export class AssetAttachmentsService {
     // Verify asset exists
     const asset = await this.prisma.asset.findUnique({
       where: { id: assetId },
+      select: { id: true, status: true },
     });
     if (!asset) throw new NotFoundException(`Asset ${assetId} not found`);
+    assertLifecycleWriteAllowed(
+      'Asset',
+      asset.status,
+      AssetStatus.ARCHIVED,
+    );
 
     if (!ALLOWED_MIME_TYPES.includes(file.mimetype)) {
       throw new BadRequestException(
@@ -105,6 +153,32 @@ export class AssetAttachmentsService {
       );
     }
 
+    const idempotencyKey = requestIdempotencyKey ?? randomUUID();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey)) {
+      throw new BadRequestException('Idempotency-Key must be a UUID.');
+    }
+    const contentSha256 = createHash('sha256').update(file.buffer).digest('hex');
+    const includeCreator = {
+      createdByUser: {
+        select: { id: true, displayName: true, avatarSeed: true },
+      },
+    } as const;
+
+    const existing = await this.prisma.assetAttachment.findUnique({
+      where: { idempotencyKey },
+      include: includeCreator,
+    });
+    if (existing) {
+      if (existing.deletedAt) {
+        throw new ConflictException(
+          'This upload request belongs to a deleted attachment. Start a new upload instead.',
+        );
+      }
+      this.assertSameUpload(existing, assetId, file, sizeBytes, contentSha256);
+      await this.ensureRetryFileExists(existing.storedPath, file, contentSha256);
+      return existing;
+    }
+
     const storedFilename = `${randomUUID()}${MIME_EXTENSIONS[file.mimetype]}`;
     const storedPath = path.join(UPLOAD_DIR, storedFilename);
 
@@ -119,62 +193,263 @@ export class AssetAttachmentsService {
 
     let attachment;
     try {
-      attachment = await this.prisma.assetAttachment.create({
-        data: {
-          assetId,
-          filename: file.originalname,
-          storedPath: `uploads/assets/${storedFilename}`,
-          mimeType: file.mimetype,
-          sizeBytes,
-          createdByUserId: userId,
-        },
-        include: {
-          createdByUser: {
-            select: { id: true, displayName: true, avatarSeed: true },
+      const result = await this.prisma.$transaction(async (tx) => {
+        // Serialize duplicate retries even when they reach different backend
+        // processes at the same time. A hash collision only serializes extra
+        // work; it cannot merge two idempotency keys.
+        // PostgreSQL returns void for advisory locks. Cast it to text so
+        // Prisma's raw-query decoder can read the result while preserving the
+        // transaction-scoped lock.
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${idempotencyKey}, 0))::text`;
+        const duplicate = await tx.assetAttachment.findUnique({
+          where: { idempotencyKey },
+          include: includeCreator,
+        });
+        if (duplicate) {
+          if (duplicate.deletedAt) {
+            throw new ConflictException(
+              'This upload request belongs to a deleted attachment. Start a new upload instead.',
+            );
+          }
+          this.assertSameUpload(duplicate, assetId, file, sizeBytes, contentSha256);
+          return { attachment: duplicate, created: false };
+        }
+
+        await tx.$queryRaw`SELECT id FROM "Asset" WHERE id = ${assetId} FOR UPDATE`;
+        const currentAsset = await tx.asset.findUnique({
+          where: { id: assetId },
+          select: { id: true, status: true },
+        });
+        if (!currentAsset) {
+          throw new NotFoundException(`Asset ${assetId} not found`);
+        }
+        assertLifecycleWriteAllowed(
+          'Asset',
+          currentAsset.status,
+          AssetStatus.ARCHIVED,
+        );
+
+        const attachment = await tx.assetAttachment.create({
+          data: {
+            assetId,
+            filename: file.originalname,
+            storedPath: `uploads/assets/${storedFilename}`,
+            mimeType: file.mimetype,
+            sizeBytes,
+            idempotencyKey,
+            contentSha256,
+            createdByUserId: userId,
           },
-        },
+          include: {
+            createdByUser: {
+              select: { id: true, displayName: true, avatarSeed: true },
+            },
+          },
+        });
+        await tx.auditLog.create({
+          data: {
+            userId,
+            action: AuditAction.UPLOAD_ASSET_ATTACHMENT,
+            targetId: attachment.id,
+            details: JSON.stringify({
+              assetId,
+              filename: attachment.filename,
+              mimeType: attachment.mimeType,
+              sizeBytes: attachment.sizeBytes,
+            }),
+          },
+        });
+        return { attachment, created: true };
       });
+      attachment = result.attachment;
+      if (!result.created) await this.removeStoredFile(storedPath);
     } catch (error) {
       await this.removeStoredFile(storedPath);
       throw error;
     }
 
-    try {
-      await this.prisma.auditLog.create({
-        data: {
-          userId,
-          action: AuditAction.UPLOAD_ASSET_ATTACHMENT,
-          targetId: attachment.id,
-          details: JSON.stringify({
-            assetId,
-            filename: attachment.filename,
-            mimeType: attachment.mimeType,
-            sizeBytes: attachment.sizeBytes,
-          }),
-        },
-      });
-    } catch (error) {
-      // Keep a successfully persisted attachment usable even if audit storage
-      // is temporarily unavailable. The failure remains visible in logs.
-      console.error('Failed to record attachment upload audit log', error);
+    return attachment;
+  }
+
+  private assertSameUpload(
+    existing: {
+      assetId: string;
+      filename: string;
+      mimeType: string;
+      sizeBytes: number;
+      contentSha256: string | null;
+    },
+    assetId: string,
+    file: Express.Multer.File,
+    sizeBytes: number,
+    contentSha256: string,
+  ) {
+    if (
+      existing.assetId !== assetId ||
+      existing.filename !== file.originalname ||
+      existing.mimeType !== file.mimetype ||
+      existing.sizeBytes !== sizeBytes ||
+      existing.contentSha256 !== contentSha256
+    ) {
+      throw new ConflictException(
+        'Idempotency-Key has already been used for a different upload.',
+      );
+    }
+  }
+
+  private getLexicallySafeStoredPath(storedPath: string) {
+    if (
+      !storedPath ||
+      path.isAbsolute(storedPath) ||
+      path.win32.isAbsolute(storedPath)
+    ) {
+      return null;
     }
 
-    return attachment;
+    const normalized = storedPath.replace(/\\/g, '/');
+    const prefix = 'uploads/assets/';
+    if (!normalized.startsWith(prefix)) return null;
+    const filename = normalized.slice(prefix.length);
+    if (
+      !filename ||
+      filename.includes('/') ||
+      filename === '.' ||
+      filename === '..'
+    ) {
+      return null;
+    }
+
+    const root = path.resolve(UPLOAD_DIR);
+    const candidate = path.resolve(root, filename);
+    return isPathWithin(root, candidate) ? candidate : null;
+  }
+
+  private async resolveStoredPath(storedPath: string, allowMissing: boolean) {
+    const candidate = this.getLexicallySafeStoredPath(storedPath);
+    if (!candidate) return null;
+
+    try {
+      const rootRealPath = await fs.promises.realpath(UPLOAD_DIR);
+      const parentRealPath = await fs.promises.realpath(path.dirname(candidate));
+      if (!isPathWithin(rootRealPath, parentRealPath, true)) return null;
+
+      try {
+        const targetRealPath = await fs.promises.realpath(candidate);
+        return isPathWithin(rootRealPath, targetRealPath)
+          ? targetRealPath
+          : null;
+      } catch (error: unknown) {
+        if (
+          allowMissing &&
+          (error as NodeJS.ErrnoException).code === 'ENOENT'
+        ) {
+          return path.join(parentRealPath, path.basename(candidate));
+        }
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  private async ensureRetryFileExists(
+    storedPath: string,
+    file: Express.Multer.File,
+    expectedSha256: string,
+  ) {
+    const fullPath = await this.resolveStoredPath(storedPath, true);
+    if (!fullPath) {
+      throw new ConflictException(
+        'Stored attachment path is invalid or unavailable.',
+      );
+    }
+
+    let storedBytes: Buffer;
+    try {
+      storedBytes = await fs.promises.readFile(fullPath);
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw new ConflictException('Stored attachment file cannot be verified.');
+      }
+      try {
+        await fs.promises.writeFile(fullPath, file.buffer, { flag: 'wx' });
+      } catch (writeError: unknown) {
+        if ((writeError as NodeJS.ErrnoException).code !== 'EEXIST') {
+          throw new ConflictException(
+            'Missing attachment file could not be restored.',
+          );
+        }
+      }
+      storedBytes = await fs.promises.readFile(fullPath);
+    }
+
+    const actualSha256 = createHash('sha256').update(storedBytes).digest('hex');
+    if (actualSha256 !== expectedSha256) {
+      throw new ConflictException(
+        'Stored attachment file does not match its recorded content.',
+      );
+    }
   }
 
   private async removeStoredFile(filePath: string) {
     try {
       await fs.promises.unlink(filePath);
+      return true;
     } catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        console.error(`Failed to remove attachment file ${filePath}`, error);
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+      this.logger.error(`Failed to remove attachment file ${filePath}`, error);
+      return false;
+    }
+  }
+
+  private async cleanupPendingAttachments() {
+    try {
+      const pending = await this.prisma.assetAttachment.findMany({
+        where: { deletedAt: { not: null } },
+        select: { id: true, storedPath: true },
+        take: 100,
+        orderBy: { deletedAt: 'asc' },
+      });
+      for (const attachment of pending) {
+        const fullPath = await this.resolveStoredPath(attachment.storedPath, true);
+        if (!fullPath) {
+          this.logger.warn(
+            `Skipping attachment cleanup with an invalid stored path: ${attachment.id}`,
+          );
+          continue;
+        }
+        if (!(await this.removeStoredFile(fullPath))) continue;
+        await this.prisma.assetAttachment.deleteMany({
+          where: { id: attachment.id, deletedAt: { not: null } },
+        });
       }
+
+      const referenced = await this.prisma.assetAttachment.findMany({
+        select: { storedPath: true },
+      });
+      const referencedPaths = new Set(
+        referenced.map((attachment) =>
+          path.resolve(process.cwd(), attachment.storedPath),
+        ),
+      );
+      const now = Date.now();
+      for (const filename of await fs.promises.readdir(UPLOAD_DIR)) {
+        const fullPath = path.resolve(UPLOAD_DIR, filename);
+        if (referencedPaths.has(fullPath)) continue;
+        const stat = await fs.promises.stat(fullPath).catch(() => null);
+        if (!stat || !stat.isFile() || now - stat.mtimeMs < 24 * 60 * 60 * 1000) {
+          continue;
+        }
+        await this.removeStoredFile(fullPath);
+      }
+    } catch (error) {
+      this.logger.warn(`Attachment recovery pass failed: ${String(error)}`);
     }
   }
 
   async findAllAttachments(assetId: string) {
     return this.prisma.assetAttachment.findMany({
-      where: { assetId },
+      where: { assetId, deletedAt: null },
       include: {
         createdByUser: {
           select: { id: true, displayName: true, avatarSeed: true },
@@ -189,50 +464,74 @@ export class AssetAttachmentsService {
     attachmentId: string,
     userId: string,
   ) {
-    const attachment = await this.prisma.assetAttachment.findUnique({
-      where: { id: attachmentId },
+    const attachment = await this.prisma.assetAttachment.findFirst({
+      where: { id: attachmentId, assetId, deletedAt: null },
     });
     if (!attachment || attachment.assetId !== assetId) {
       throw new NotFoundException('Attachment not found');
     }
 
-    const deleted = await this.prisma.assetAttachment.delete({
-      where: { id: attachmentId },
+    const deleted = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Asset" WHERE id = ${assetId} FOR UPDATE`;
+      const asset = await tx.asset.findUnique({
+        where: { id: assetId },
+        select: { id: true, status: true },
+      });
+      if (!asset) throw new NotFoundException(`Asset ${assetId} not found`);
+      assertLifecycleWriteAllowed(
+        'Asset',
+        asset.status,
+        AssetStatus.ARCHIVED,
+      );
+
+      const current = await tx.assetAttachment.findFirst({
+        where: { id: attachmentId, assetId, deletedAt: null },
+      });
+      if (!current) throw new NotFoundException('Attachment not found');
+      const deleted = await tx.assetAttachment.update({
+        where: { id: attachmentId },
+        data: { deletedAt: new Date() },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.DELETE_ASSET_ATTACHMENT,
+          targetId: attachmentId,
+          details: JSON.stringify({ assetId, filename: current.filename }),
+        },
+      });
+      return deleted;
     });
 
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.DELETE_ASSET_ATTACHMENT,
-        targetId: attachmentId,
-        details: JSON.stringify({ assetId, filename: attachment.filename }),
-      },
-    });
-
-    // The database record is authoritative. Cleanup happens after deletion so
-    // a filesystem error never leaves a live record pointing at a missing file.
-    const fullPath = path.join(process.cwd(), attachment.storedPath);
-    try {
-      await fs.promises.unlink(fullPath);
-    } catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        console.error(
-          `Failed to remove orphaned attachment ${attachment.id}`,
-          error,
-        );
-      }
+    const fullPath = await this.resolveStoredPath(deleted.storedPath, true);
+    const cleanupComplete = fullPath
+      ? await this.removeStoredFile(fullPath)
+      : false;
+    if (!fullPath) {
+      this.logger.warn(
+        `Skipping attachment deletion with an invalid stored path: ${deleted.id}`,
+      );
     }
-    return deleted;
+    if (cleanupComplete) {
+      await this.prisma.assetAttachment.deleteMany({
+        where: { id: deleted.id, deletedAt: { not: null } },
+      });
+    }
+    return { ...deleted, cleanupPending: !cleanupComplete };
   }
 
   async findOne(assetId: string, attachmentId: string) {
-    const attachment = await this.prisma.assetAttachment.findUnique({
-      where: { id: attachmentId },
+    const attachment = await this.prisma.assetAttachment.findFirst({
+      where: { id: attachmentId, assetId, deletedAt: null },
     });
     if (!attachment || attachment.assetId !== assetId) {
       throw new NotFoundException('Attachment not found');
     }
     return attachment;
+  }
+
+  async getDownloadPath(storedPath: string) {
+    return this.resolveStoredPath(storedPath, false);
   }
 
   async logDownload(attachmentId: string, assetId: string, userId: string) {

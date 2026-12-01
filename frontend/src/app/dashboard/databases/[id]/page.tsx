@@ -35,10 +35,10 @@ import {
 } from "@/lib/inventory-presentation";
 
 export default function DatabaseDetailPage() {
-  const params = useParams();
+  const params = useParams<{ id: string }>();
   const router = useRouter();
   const { user } = useAuth();
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: `/dashboard/databases/${params.id}` });
   const canViewSecrets = user?.role === "ADMIN" || user?.role === "EDITOR";
   const canEditLogicalDatabases = canViewSecrets;
   const canRestoreLogicalDatabases = user?.role === "ADMIN";

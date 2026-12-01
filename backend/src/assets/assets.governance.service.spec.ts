@@ -1,6 +1,7 @@
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AssetsService } from './assets.service';
+import { installPrismaTransactionTestSupport } from '../../test/prisma-transaction-test-support';
 
 type UpdateCall = {
   where: { id: string };
@@ -68,10 +69,11 @@ describe('AssetsService governance context', () => {
       applicationComponent: { count: jest.fn() },
       auditLog: { create: auditCreate },
       $transaction: jest.fn(
-        (callback: (tx: { asset: { update: typeof update } }) => unknown) =>
-          Promise.resolve(callback({ asset: { update } })),
+        (callback: (tx: { asset: { findUnique: typeof findUnique; update: typeof update }; auditLog: { create: typeof auditCreate } }) => unknown) =>
+          Promise.resolve(callback({ asset: { findUnique, update }, auditLog: { create: auditCreate } })),
       ),
     } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
 
     const service = new AssetsService(prisma, {} as CredentialsService);
 

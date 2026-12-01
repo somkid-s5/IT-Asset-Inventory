@@ -7,7 +7,7 @@ import {
   VmSourceStatus,
   ApplicationStatus,
   DatabaseStatus,
-} from '@prisma/client';
+} from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()

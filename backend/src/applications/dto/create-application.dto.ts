@@ -10,7 +10,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import { ApplicationEnvironmentName } from '@prisma/client';
+import { ApplicationEnvironmentName } from '../../generated/prisma/client';
 
 class ApplicationCredentialDto {
   @IsString() @IsNotEmpty() username: string;

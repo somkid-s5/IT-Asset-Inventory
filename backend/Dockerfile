@@ -1,5 +1,5 @@
 # Base image
-FROM node:20-alpine AS base
+FROM node:24.22.3-alpine AS base
 RUN apk add --no-cache libc6-compat openssl
 
 # Install dependencies only when needed
@@ -26,18 +26,18 @@ RUN npm run build
 FROM base AS runner
 WORKDIR /app
 
-ENV NODE_ENV production
+ENV NODE_ENV=production
 
-# Need to copy package.json so the start script works
+# Prisma is needed in the runtime image for migrations. Fixture generation and
+# verification are development/CI tools and run from the full toolchain.
 COPY package.json package-lock.json* ./
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/dist ./dist
-# Prisma needs to be available in production to connect to DB
 COPY --from=builder /app/prisma ./prisma
-# The explicit acceptance verifier is a supported operational tool. It is
-# invoked from prisma/verify-golden-dataset.ts and needs only this source file
-# in the production runner; the rest of the application source stays out.
-COPY --from=builder /app/src/verification/golden-dataset-verifier.ts ./src/verification/golden-dataset-verifier.ts
+COPY --from=builder /app/prisma.config.ts ./prisma.config.ts
+COPY --from=builder /app/scripts/preflight-migrate.cjs ./scripts/preflight-migrate.cjs
+RUN npm ci --omit=dev && npx prisma generate
+COPY --from=builder /app/dist ./dist
+RUN mkdir -p /app/uploads && chown node:node /app/uploads
+USER node
 
 EXPOSE 3001
 

@@ -1,8 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { CredentialsService } from './credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { UpdateCredentialDto } from './dto/update-credential.dto';
 import { NotFoundException } from '@nestjs/common';
-import { AuditAction } from '@prisma/client';
+import { AuditAction } from '../generated/prisma/client';
+import { installPrismaTransactionTestSupport } from '../../test/prisma-transaction-test-support';
 
 describe('CredentialsService', () => {
   let service: CredentialsService;
@@ -34,10 +36,15 @@ describe('CredentialsService', () => {
     auditLog: {
       create: jest.fn(),
     },
+    asset: {
+      findUnique: jest.fn().mockResolvedValue({ id: 'asset-1', status: 'ACTIVE' }),
+    },
   };
+  installPrismaTransactionTestSupport(mockPrisma);
 
   beforeEach(async () => {
     process.env.CREDENTIAL_ENCRYPTION_KEY = validHexKey;
+    mockPrisma.credential.findUnique.mockResolvedValue(mockCredentialRecord);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -101,7 +108,6 @@ describe('CredentialsService', () => {
           username: 'admin',
           password: 'mypassword',
           assetId: 'asset-1',
-          type: 'SSH',
         },
         'user-1',
       );
@@ -192,6 +198,25 @@ describe('CredentialsService', () => {
       expect(mockPrisma.credential.update).toHaveBeenCalled();
     });
 
+    it('keeps credential ownership immutable even if an unexpected assetId reaches the service', async () => {
+      let updateData: Record<string, unknown> | undefined;
+      mockPrisma.credential.update.mockImplementation(
+        (args: { data: Record<string, unknown> }) => {
+          updateData = args.data;
+          return Promise.resolve(mockCredentialRecord);
+        },
+      );
+
+      await service.update(
+        'cred-1',
+        { assetId: 'asset-2' } as unknown as UpdateCredentialDto,
+        'user-1',
+      );
+
+      expect(updateData).toBeDefined();
+      expect(updateData).not.toHaveProperty('assetId');
+    });
+
     it('should encrypt password and update lastChangedDate if password is provided', async () => {
       mockPrisma.credential.update.mockResolvedValue(mockCredentialRecord);
 
@@ -202,8 +227,10 @@ describe('CredentialsService', () => {
           where: { id: 'cred-1' },
           // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
           data: expect.objectContaining({
-            encryptedPassword: expect.any(String) as unknown as string,
-            lastChangedDate: expect.any(Date) as unknown as Date,
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+            encryptedPassword: expect.any(String),
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+            lastChangedDate: expect.any(Date),
           }),
         }),
       );

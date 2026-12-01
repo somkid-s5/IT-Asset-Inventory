@@ -3,8 +3,9 @@ import {
   NotFoundException,
   ForbiddenException,
 } from '@nestjs/common';
-import { AuditAction } from '@prisma/client';
+import { AssetStatus, AuditAction, Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { assertLifecycleWriteAllowed } from '../common/lifecycle-policy';
 import { CreateNoteDto } from './dto/create-note.dto';
 import { UpdateNoteDto } from './dto/update-note.dto';
 
@@ -12,37 +13,46 @@ import { UpdateNoteDto } from './dto/update-note.dto';
 export class AssetNotesService {
   constructor(private prisma: PrismaService) {}
 
-  async createNote(assetId: string, dto: CreateNoteDto, userId: string) {
-    // Verify asset exists
-    const asset = await this.prisma.asset.findUnique({
+  private async lockActiveAsset(
+    tx: Prisma.TransactionClient,
+    assetId: string,
+  ) {
+    await tx.$queryRaw`SELECT id FROM "Asset" WHERE id = ${assetId} FOR UPDATE`;
+    const asset = await tx.asset.findUnique({
       where: { id: assetId },
+      select: { id: true, status: true },
     });
     if (!asset) throw new NotFoundException(`Asset ${assetId} not found`);
+    assertLifecycleWriteAllowed('Asset', asset.status, AssetStatus.ARCHIVED);
+  }
 
-    const note = await this.prisma.assetNote.create({
-      data: {
-        assetId,
-        content: dto.content,
-        isPinned: dto.isPinned ?? false,
-        createdByUserId: userId,
-      },
-      include: {
-        createdByUser: {
-          select: { id: true, displayName: true, avatarSeed: true },
+  async createNote(assetId: string, dto: CreateNoteDto, userId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      await this.lockActiveAsset(tx, assetId);
+      const note = await tx.assetNote.create({
+        data: {
+          assetId,
+          content: dto.content,
+          isPinned: dto.isPinned ?? false,
+          createdByUserId: userId,
         },
-      },
-    });
+        include: {
+          createdByUser: {
+            select: { id: true, displayName: true, avatarSeed: true },
+          },
+        },
+      });
 
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.CREATE_ASSET_NOTE,
-        targetId: note.id,
-        details: JSON.stringify({ assetId, isPinned: note.isPinned }),
-      },
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.CREATE_ASSET_NOTE,
+          targetId: note.id,
+          details: JSON.stringify({ assetId, isPinned: note.isPinned }),
+        },
+      });
+      return note;
     });
-
-    return note;
   }
 
   async findAllNotes(assetId: string) {
@@ -65,46 +75,48 @@ export class AssetNotesService {
     userId: string,
     userRole: string,
   ) {
-    const note = await this.prisma.assetNote.findUnique({
-      where: { id: noteId },
-    });
-    if (!note || note.assetId !== assetId)
-      throw new NotFoundException('Note not found');
+    return this.prisma.$transaction(async (tx) => {
+      await this.lockActiveAsset(tx, assetId);
+      const note = await tx.assetNote.findUnique({
+        where: { id: noteId },
+      });
+      if (!note || note.assetId !== assetId)
+        throw new NotFoundException('Note not found');
 
-    // Only author or ADMIN can edit content; anyone with EDITOR+ can toggle pin
-    if (
-      dto.content !== undefined &&
-      note.createdByUserId !== userId &&
-      userRole !== 'ADMIN'
-    ) {
-      throw new ForbiddenException(
-        'Only the author or an admin can edit note content',
-      );
-    }
+      // Only author or ADMIN can edit content; anyone with EDITOR+ can toggle pin
+      if (
+        dto.content !== undefined &&
+        note.createdByUserId !== userId &&
+        userRole !== 'ADMIN'
+      ) {
+        throw new ForbiddenException(
+          'Only the author or an admin can edit note content',
+        );
+      }
 
-    const updated = await this.prisma.assetNote.update({
-      where: { id: noteId },
-      data: {
-        ...(dto.content !== undefined ? { content: dto.content } : {}),
-        ...(dto.isPinned !== undefined ? { isPinned: dto.isPinned } : {}),
-      },
-      include: {
-        createdByUser: {
-          select: { id: true, displayName: true, avatarSeed: true },
+      const updated = await tx.assetNote.update({
+        where: { id: noteId },
+        data: {
+          ...(dto.content !== undefined ? { content: dto.content } : {}),
+          ...(dto.isPinned !== undefined ? { isPinned: dto.isPinned } : {}),
         },
-      },
-    });
+        include: {
+          createdByUser: {
+            select: { id: true, displayName: true, avatarSeed: true },
+          },
+        },
+      });
 
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.UPDATE_ASSET_NOTE,
-        targetId: noteId,
-        details: JSON.stringify({ assetId, isPinned: updated.isPinned }),
-      },
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.UPDATE_ASSET_NOTE,
+          targetId: noteId,
+          details: JSON.stringify({ assetId, isPinned: updated.isPinned }),
+        },
+      });
+      return updated;
     });
-
-    return updated;
   }
 
   async deleteNote(
@@ -113,31 +125,33 @@ export class AssetNotesService {
     userId: string,
     userRole: string,
   ) {
-    const note = await this.prisma.assetNote.findUnique({
-      where: { id: noteId },
+    return this.prisma.$transaction(async (tx) => {
+      await this.lockActiveAsset(tx, assetId);
+      const note = await tx.assetNote.findUnique({
+        where: { id: noteId },
+      });
+      if (!note || note.assetId !== assetId)
+        throw new NotFoundException('Note not found');
+
+      if (note.createdByUserId !== userId && userRole !== 'ADMIN') {
+        throw new ForbiddenException(
+          'Only the author or an admin can delete this note',
+        );
+      }
+
+      const deleted = await tx.assetNote.delete({
+        where: { id: noteId },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.DELETE_ASSET_NOTE,
+          targetId: noteId,
+          details: JSON.stringify({ assetId }),
+        },
+      });
+      return deleted;
     });
-    if (!note || note.assetId !== assetId)
-      throw new NotFoundException('Note not found');
-
-    if (note.createdByUserId !== userId && userRole !== 'ADMIN') {
-      throw new ForbiddenException(
-        'Only the author or an admin can delete this note',
-      );
-    }
-
-    const deleted = await this.prisma.assetNote.delete({
-      where: { id: noteId },
-    });
-
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.DELETE_ASSET_NOTE,
-        targetId: noteId,
-        details: JSON.stringify({ assetId }),
-      },
-    });
-
-    return deleted;
   }
 }

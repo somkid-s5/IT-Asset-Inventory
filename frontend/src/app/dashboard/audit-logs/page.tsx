@@ -286,7 +286,7 @@ function SummaryTile({
 }
 
 export default function AuditLogsPage() {
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: "/dashboard/audit-logs" });
   const { user, loading: authLoading } = useAuth();
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(20);

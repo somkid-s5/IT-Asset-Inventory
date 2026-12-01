@@ -1,5 +1,5 @@
 import XlsxPopulate from 'xlsx-populate';
-import { AuditAction } from '@prisma/client';
+import { AuditAction } from '../generated/prisma/client';
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { InventoryExportService } from './inventory-export.service';
@@ -298,19 +298,75 @@ function createFixturePrisma() {
       return Promise.resolve({ id: 'audit-1' });
     },
   );
-  const prisma = {
-    asset: { findMany: jest.fn().mockResolvedValue([asset]) },
-    application: { findMany: jest.fn().mockResolvedValue([application]) },
-    databaseInventory: { findMany: jest.fn().mockResolvedValue([database]) },
-    vmInventory: { findMany: jest.fn().mockResolvedValue([vm]) },
-    vmVCenterSource: { findMany: jest.fn().mockResolvedValue([source]) },
+  const tx = {
+    asset: { count: jest.fn().mockResolvedValue(1), findMany: jest.fn().mockResolvedValue([asset]) },
+    application: { count: jest.fn().mockResolvedValue(1), findMany: jest.fn().mockResolvedValue([application]) },
+    databaseInventory: { count: jest.fn().mockResolvedValue(1), findMany: jest.fn().mockResolvedValue([database]) },
+    vmInventory: { count: jest.fn().mockResolvedValue(1), findMany: jest.fn().mockResolvedValue([vm]) },
+    vmVCenterSource: { count: jest.fn().mockResolvedValue(1), findMany: jest.fn().mockResolvedValue([source]) },
+    iPAllocation: { count: jest.fn().mockResolvedValue(0) },
+    credential: { count: jest.fn().mockResolvedValue(0) },
+    applicationEnvironment: { count: jest.fn().mockResolvedValue(0) },
+    applicationComponent: { count: jest.fn().mockResolvedValue(0) },
+    applicationComponentAsset: { count: jest.fn().mockResolvedValue(0) },
+    applicationComponentVm: { count: jest.fn().mockResolvedValue(0) },
+    applicationAccess: { count: jest.fn().mockResolvedValue(0) },
+    applicationCredential: { count: jest.fn().mockResolvedValue(0) },
+    databaseAccount: { count: jest.fn().mockResolvedValue(0) },
+    logicalDatabase: { count: jest.fn().mockResolvedValue(0) },
+    vmGuestAccount: { count: jest.fn().mockResolvedValue(0) },
     auditLog: { create: auditCreate },
+  };
+  const prisma = {
+    $transaction: jest.fn((callback: (client: typeof tx) => unknown) =>
+      callback(tx),
+    ),
   } as unknown as PrismaService;
 
-  return { prisma, auditCreate, getCapturedAudit: () => capturedAudit };
+  return { prisma, tx, auditCreate, getCapturedAudit: () => capturedAudit };
 }
 
 describe('InventoryExportService sensitive workbook', () => {
+  it('allows only one synchronous export at a time and releases the slot', async () => {
+    const { prisma } = createFixturePrisma();
+    const transaction = Reflect.get(prisma, '$transaction') as jest.Mock;
+    const firstWorkbook = Buffer.from('first encrypted workbook');
+    const secondWorkbook = Buffer.from('second encrypted workbook');
+    let releaseFirst!: (workbook: Buffer) => void;
+    let markFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve;
+    });
+
+    transaction.mockImplementationOnce(
+      () =>
+        new Promise<Buffer>((resolve) => {
+          releaseFirst = resolve;
+          markFirstStarted();
+        }),
+    );
+    transaction.mockResolvedValueOnce(secondWorkbook);
+
+    const service = new InventoryExportService(
+      prisma,
+      { decrypt: jest.fn() } as unknown as CredentialsService,
+    );
+    const firstExport = service.createWorkbook('Workbook-Key-2026', 'admin-1');
+    await firstStarted;
+
+    await expect(
+      service.createWorkbook('Workbook-Key-2026', 'admin-2'),
+    ).rejects.toThrow('An inventory export is already being generated');
+    expect(transaction).toHaveBeenCalledTimes(1);
+
+    releaseFirst(firstWorkbook);
+    await expect(firstExport).resolves.toEqual(firstWorkbook);
+    await expect(
+      service.createWorkbook('Workbook-Key-2026', 'admin-2'),
+    ).resolves.toEqual(secondWorkbook);
+    expect(transaction).toHaveBeenCalledTimes(2);
+  });
+
   it('creates genuinely encrypted XLSX with structured relationships and credentials', async () => {
     const { prisma, auditCreate, getCapturedAudit } = createFixturePrisma();
     const credentials = {
@@ -390,5 +446,19 @@ describe('InventoryExportService sensitive workbook', () => {
     expect(auditArg?.data.action).toBe(AuditAction.EXPORT_DATA);
     expect(auditArg?.data.details).not.toContain(passphrase);
     expect(auditArg?.data.details).not.toContain('plain:');
+  });
+
+  it('rejects an oversized synchronous export before loading inventory graphs', async () => {
+    const { prisma, tx } = createFixturePrisma();
+    tx.vmInventory.count.mockResolvedValue(2500);
+    const service = new InventoryExportService(
+      prisma,
+      { decrypt: jest.fn() } as unknown as CredentialsService,
+    );
+
+    await expect(service.createWorkbook('Workbook-Key-2026', 'admin-1')).rejects.toThrow(
+      'above the 2,500-record on-demand limit. Contact your SysOps administrator',
+    );
+    expect(tx.asset.findMany).not.toHaveBeenCalled();
   });
 });

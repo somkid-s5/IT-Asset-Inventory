@@ -4,11 +4,12 @@ import {
   DatabaseStatus,
   Role,
   VmLifecycleState,
-} from '@prisma/client';
+} from '../generated/prisma/client';
 import { CredentialsService } from '../credentials/credentials.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateApplicationDto } from './dto/create-application.dto';
 import { ApplicationsService } from './applications.service';
+import { installPrismaTransactionTestSupport } from '../../test/prisma-transaction-test-support';
 
 const credentials = {
   encrypt: jest.fn((value: string) => `encrypted:${value}`),
@@ -46,6 +47,7 @@ type IntegrityInternals = {
     vmIds: string[] | undefined,
     logicalDatabaseIds: string[] | undefined,
     retained?: { vmIds?: Set<string>; logicalDatabaseIds?: Set<string> },
+    assetIds?: string[],
   ) => Promise<void>;
   buildComponentAssetLinks: (
     assetIds: string[] | undefined,
@@ -146,15 +148,21 @@ describe('ApplicationsService Ticket 04 integrity contracts', () => {
   });
 
   it('rejects an access environment owned by another application', async () => {
+    const applicationEnvironment = {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 'env-uat',
+        applicationId: 'other-app',
+        name: 'UAT',
+      }),
+    };
+    const tx = { applicationEnvironment };
     const prisma = {
-      applicationEnvironment: {
-        findUnique: jest.fn().mockResolvedValue({
-          id: 'env-uat',
-          applicationId: 'other-app',
-          name: 'UAT',
-        }),
-      },
+      applicationEnvironment,
+      $transaction: jest.fn((callback: (transaction: typeof tx) => unknown) =>
+        callback(tx),
+      ),
     } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
     const service = new ApplicationsService(prisma, credentials);
     jest.spyOn(service, 'findOne').mockResolvedValue({} as never);
 
@@ -176,26 +184,45 @@ describe('ApplicationsService Ticket 04 integrity contracts', () => {
   });
 
   it('makes primary access explicit and clears the prior primary atomically', async () => {
+    const rawQueries: string[] = [];
+    const executeQueries: string[] = [];
     const updateMany = jest.fn().mockResolvedValue({ count: 1 });
     const create = jest.fn().mockResolvedValue({ id: 'access-2' });
-    const prisma = {
-      applicationEnvironment: {
-        findUnique: jest.fn().mockResolvedValue({
+    const applicationEnvironment = {
+      findUnique: jest.fn().mockResolvedValue({
           id: 'env-prod',
           applicationId: 'app-1',
           name: 'PROD',
         }),
-      },
-      applicationAccess: {
-        findFirst: jest.fn().mockResolvedValue({ sortOrder: 4 }),
-        updateMany,
-        create,
-      },
-      auditLog: { create: jest.fn().mockResolvedValue({}) },
-      $transaction: jest.fn((callback: (tx: unknown) => unknown) =>
-        callback({ applicationAccess: { updateMany, create } }),
+    };
+    const applicationAccess = {
+      findFirst: jest.fn().mockResolvedValue({ sortOrder: 4 }),
+      updateMany,
+      create,
+    };
+    const auditLog = { create: jest.fn().mockResolvedValue({}) };
+    const tx = {
+      $executeRaw: jest.fn((strings: TemplateStringsArray) => {
+        executeQueries.push(strings.join('?'));
+        return Promise.resolve(1);
+      }),
+      $queryRaw: jest.fn((strings: TemplateStringsArray) => {
+        rawQueries.push(strings.join('?'));
+        return Promise.resolve([]);
+      }),
+      applicationEnvironment,
+      applicationAccess,
+      auditLog,
+    };
+    const prisma = {
+      applicationEnvironment,
+      applicationAccess,
+      auditLog,
+      $transaction: jest.fn(
+        (callback: (transaction: typeof tx) => unknown) => callback(tx),
       ),
     } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
     const service = new ApplicationsService(prisma, credentials);
     jest.spyOn(service, 'findOne').mockResolvedValue({} as never);
 
@@ -211,6 +238,8 @@ describe('ApplicationsService Ticket 04 integrity contracts', () => {
       'user-1',
     );
 
+    expect(executeQueries[0]).toContain('pg_advisory_xact_lock');
+    expect(rawQueries[0]).toContain('"ApplicationEnvironment"');
     expect(updateMany).toHaveBeenCalledWith({
       where: { environmentId: 'env-prod', isPrimary: true },
       data: { isPrimary: false },
@@ -231,8 +260,72 @@ describe('ApplicationsService Ticket 04 integrity contracts', () => {
     });
   });
 
+  it('serializes access moves with environment deletion before locking rows', async () => {
+    const rawQueries: string[] = [];
+    const executeQueries: string[] = [];
+    const queryRaw = jest.fn((strings: TemplateStringsArray) => {
+      rawQueries.push(strings.join('?'));
+      return Promise.resolve([]);
+    });
+    const accessRecord = {
+      id: 'access-1',
+      label: 'Console',
+      environmentId: 'env-prod',
+      isPrimary: false,
+      sortOrder: 0,
+    };
+    const applicationAccess = {
+      findFirst: jest.fn().mockResolvedValue(accessRecord),
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      update: jest.fn().mockResolvedValue(accessRecord),
+    };
+    const applicationEnvironment = {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 'env-uat',
+        applicationId: 'app-1',
+        name: 'UAT',
+      }),
+    };
+    const tx = {
+      $executeRaw: jest.fn((strings: TemplateStringsArray) => {
+        executeQueries.push(strings.join('?'));
+        return Promise.resolve(1);
+      }),
+      $queryRaw: queryRaw,
+      applicationAccess,
+      applicationEnvironment,
+      auditLog: { create: jest.fn().mockResolvedValue({}) },
+    };
+    const prisma = {
+      applicationAccess,
+      applicationEnvironment,
+      $transaction: jest.fn(
+        (callback: (transaction: typeof tx) => unknown) => callback(tx),
+      ),
+    } as unknown as PrismaService;
+    installPrismaTransactionTestSupport(prisma);
+    const service = new ApplicationsService(prisma, credentials);
+    jest.spyOn(service, 'findOne').mockResolvedValue({} as never);
+
+    await service.updateAccess(
+      'app-1',
+      'access-1',
+      { environmentId: 'env-uat', isPrimary: true },
+      'user-1',
+    );
+
+    expect(executeQueries[0]).toContain('pg_advisory_xact_lock');
+    expect(rawQueries[0]).toContain('"ApplicationAccess"');
+    expect(rawQueries[1]).toContain('"ApplicationEnvironment"');
+    expect(applicationEnvironment.findUnique).toHaveBeenCalledWith({
+      where: { id: 'env-uat' },
+      select: { id: true, applicationId: true, name: true },
+    });
+  });
+
   it('rejects mismatched, archived, and cross-environment topology links', async () => {
     const prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       vmInventory: {
         findMany: jest.fn().mockResolvedValue([
           {
@@ -273,6 +366,7 @@ describe('ApplicationsService Ticket 04 integrity contracts', () => {
 
   it('rejects archived links unless they are retained historical links', async () => {
     const prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       vmInventory: {
         findMany: jest.fn().mockResolvedValue([
           {
@@ -296,6 +390,85 @@ describe('ApplicationsService Ticket 04 integrity contracts', () => {
         vmIds: new Set(['vm-archived']),
       }),
     ).resolves.toBeUndefined();
+  });
+
+  it('rechecks an Asset status after locking it before creating a component link', async () => {
+    let assetStatus: string = 'ACTIVE';
+    const prisma = {
+      $queryRaw: jest.fn(() => {
+        assetStatus = 'ARCHIVED';
+        return Promise.resolve([]);
+      }),
+      asset: {
+        findMany: jest.fn(() =>
+          Promise.resolve([
+            {
+              id: 'asset-1',
+              status: assetStatus,
+              environment: 'PROD',
+            },
+          ]),
+        ),
+      },
+    } as unknown as PrismaService;
+    const internals = new ApplicationsService(
+      prisma,
+      credentials,
+    ) as unknown as IntegrityInternals;
+
+    await expect(
+      internals.validateComponentRelations(
+        'PROD',
+        undefined,
+        undefined,
+        {},
+        ['asset-1'],
+      ),
+    ).rejects.toThrow('cannot be newly linked');
+  });
+
+  it('rechecks a Logical Database and its parent after locking them before linking', async () => {
+    let logicalStatus: DatabaseStatus = DatabaseStatus.ACTIVE;
+    let rawQueryCount = 0;
+    const prisma = {
+      $queryRaw: jest.fn(() => {
+        rawQueryCount += 1;
+        if (rawQueryCount === 1) logicalStatus = DatabaseStatus.ARCHIVED;
+        return Promise.resolve([]);
+      }),
+      logicalDatabase: {
+        findMany: jest.fn((args: { select?: { databaseInventoryId?: boolean } }) => {
+          if (args.select?.databaseInventoryId) {
+            return Promise.resolve([
+              { id: 'logical-db-1', databaseInventoryId: 'database-1' },
+            ]);
+          }
+          return Promise.resolve([
+            {
+              id: 'logical-db-1',
+              status: logicalStatus,
+              databaseInventory: {
+                id: 'database-1',
+                environment: 'PROD',
+                status: DatabaseStatus.ACTIVE,
+              },
+            },
+          ]);
+        }),
+      },
+    } as unknown as PrismaService;
+    const internals = new ApplicationsService(
+      prisma,
+      credentials,
+    ) as unknown as IntegrityInternals;
+
+    await expect(
+      internals.validateComponentRelations(
+        'PROD',
+        undefined,
+        ['logical-db-1'],
+      ),
+    ).rejects.toThrow('cannot be newly linked');
   });
 
   it('preserves retained relation metadata during component link updates', async () => {

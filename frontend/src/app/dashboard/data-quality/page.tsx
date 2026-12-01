@@ -55,7 +55,7 @@ type QualitySummary = {
 };
 
 export default function DataQualityPage() {
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: "/dashboard/data-quality" });
 
   useEffect(() => {
     setHeader({

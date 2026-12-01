@@ -1,7 +1,7 @@
 import { ExecutionContext, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Server } from 'node:http';
-import { DatabaseStatus, Role, VmLifecycleState } from '@prisma/client';
+import { DatabaseStatus, Role, VmLifecycleState } from '../generated/prisma/client';
 import request from 'supertest';
 import { CredentialsService } from '../credentials/credentials.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -9,8 +9,10 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { PrismaService } from '../prisma/prisma.service';
 import { ApplicationsController } from './applications.controller';
 import { ApplicationsService } from './applications.service';
+import { installPrismaTransactionTestSupport } from '../../test/prisma-transaction-test-support';
 
 async function createHttpHarness(prisma: PrismaService) {
+  installPrismaTransactionTestSupport(prisma);
   const credentials = {
     encrypt: jest.fn((value: string) => `encrypted:${value}`),
   } as unknown as CredentialsService;

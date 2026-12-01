@@ -183,7 +183,7 @@ function buildOperationalAttention(
 }
 
 export default function DashboardPage() {
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: "/dashboard" });
 
   const overviewQuery = useQuery({
     queryKey: ["dashboard-overview"],
@@ -309,7 +309,7 @@ export default function DashboardPage() {
         </section>
 
         <motion.section
-          className="order-2"
+          className="order-2 lg:order-1"
           variants={itemVariants}
           aria-label="Inventory summary counts"
         >
@@ -353,7 +353,7 @@ export default function DashboardPage() {
         </motion.section>
 
         <motion.section
-          className="order-1"
+          className="order-1 lg:order-2"
           variants={itemVariants}
           aria-labelledby="needs-attention-title"
         >

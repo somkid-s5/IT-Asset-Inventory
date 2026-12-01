@@ -1,11 +1,63 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { AuditAction, Prisma } from '@prisma/client';
+import {
+  ApplicationStatus,
+  AssetStatus,
+  AuditAction,
+  DatabaseStatus,
+  Prisma,
+  VmLifecycleState,
+} from '../generated/prisma/client';
 import { sanitizeHtml } from '../utils/sanitize';
 
 @Injectable()
 export class KnowledgeBaseService {
   constructor(private prisma: PrismaService) {}
+
+  private async assertNewDocumentLinksAreEligible(
+    tx: Prisma.TransactionClient,
+    links: {
+      applicationIds?: string[];
+      assetIds?: string[];
+      vmIds?: string[];
+      databaseIds?: string[];
+    },
+    retained: {
+      applicationIds?: Set<string>;
+      assetIds?: Set<string>;
+      vmIds?: Set<string>;
+      databaseIds?: Set<string>;
+    } = {},
+  ) {
+    const submitted = {
+      applications: [...new Set(links.applicationIds ?? [])].filter((id) => !retained.applicationIds?.has(id)),
+      assets: [...new Set(links.assetIds ?? [])].filter((id) => !retained.assetIds?.has(id)),
+      vms: [...new Set(links.vmIds ?? [])].filter((id) => !retained.vmIds?.has(id)),
+      databases: [...new Set(links.databaseIds ?? [])].filter((id) => !retained.databaseIds?.has(id)),
+    };
+    const [applications, assets, vms, databases] = await Promise.all([
+      submitted.applications.length ? tx.application.findMany({ where: { id: { in: submitted.applications }, status: { not: ApplicationStatus.ARCHIVED } }, select: { id: true } }) : Promise.resolve([]),
+      submitted.assets.length ? tx.asset.findMany({ where: { id: { in: submitted.assets }, status: { not: AssetStatus.ARCHIVED } }, select: { id: true } }) : Promise.resolve([]),
+      submitted.vms.length ? tx.vmInventory.findMany({ where: { id: { in: submitted.vms }, lifecycleState: { not: VmLifecycleState.ARCHIVED } }, select: { id: true } }) : Promise.resolve([]),
+      submitted.databases.length ? tx.databaseInventory.findMany({ where: { id: { in: submitted.databases }, status: { not: DatabaseStatus.ARCHIVED } }, select: { id: true } }) : Promise.resolve([]),
+    ]);
+    const rejected = [
+      ['Application', submitted.applications, applications],
+      ['Asset', submitted.assets, assets],
+      ['VM', submitted.vms, vms],
+      ['Database', submitted.databases, databases],
+    ] as const;
+    const details = rejected.flatMap(([kind, requested, eligible]) => {
+      const eligibleIds = new Set(eligible.map((item) => item.id));
+      const missing = requested.filter((id) => !eligibleIds.has(id));
+      return missing.length ? [`${kind}: ${missing.join(', ')}`] : [];
+    });
+    if (details.length) {
+      throw new ConflictException(
+        `Archived or unavailable inventory records cannot be newly linked (${details.join('; ')}). Existing archived links may be retained or removed.`,
+      );
+    }
+  }
 
   // --- Category CRUD ---
   async createCategory(name: string, icon?: string, userId?: string) {
@@ -144,33 +196,30 @@ Step-by-step instructions for installing GlobalProtect VPN and registering MFA v
   }
 
   async deleteCategory(id: string, userId?: string) {
-    // Check if category has documents
-    const count = await this.prisma.knowledgeDocument.count({
-      where: { categoryId: id },
-    });
-
-    if (count > 0) {
-      throw new Error(
-        'Cannot delete category with existing documents. Move or delete documents first.',
-      );
-    }
-
-    const deleted = await this.prisma.knowledgeCategory.delete({
-      where: { id },
-    });
-
-    if (userId) {
-      await this.prisma.auditLog.create({
-        data: {
-          userId,
-          action: AuditAction.DELETE_KB_CATEGORY,
-          targetId: id,
-          details: JSON.stringify({ name: deleted.name }),
-        },
+    return this.prisma.$transaction(async (tx) => {
+      const count = await tx.knowledgeDocument.count({
+        where: { categoryId: id },
       });
-    }
 
-    return deleted;
+      if (count > 0) {
+        throw new ConflictException(
+          'Cannot delete category with existing documents. Move or delete documents first.',
+        );
+      }
+
+      const deleted = await tx.knowledgeCategory.delete({ where: { id } });
+      if (userId) {
+        await tx.auditLog.create({
+          data: {
+            userId,
+            action: AuditAction.DELETE_KB_CATEGORY,
+            targetId: id,
+            details: JSON.stringify({ name: deleted.name }),
+          },
+        });
+      }
+      return deleted;
+    });
   }
 
   async findAllCategories() {
@@ -184,24 +233,67 @@ Step-by-step instructions for installing GlobalProtect VPN and registering MFA v
     });
   }
 
-  async findCategory(id: string) {
+  async findCategory(
+    id: string,
+    options: { page?: number; limit?: number; q?: string; sortBy?: string } = {},
+  ) {
+    const page = Math.max(1, Math.floor(options.page || 1));
+    const limit = Math.min(Math.max(1, Math.floor(options.limit || 20)), 100);
+    const query = options.q?.trim();
     const category = await this.prisma.knowledgeCategory.findUnique({
       where: { id },
       include: {
-        documents: {
-          include: {
-            category: true,
-            author: { select: { displayName: true, avatarSeed: true } },
-          },
-          orderBy: { createdAt: 'desc' },
-        },
-        _count: {
-          select: { documents: true },
-        },
+        _count: { select: { documents: true } },
       },
     });
     if (!category) throw new NotFoundException('Category not found');
-    return category;
+
+    const where: Prisma.KnowledgeDocumentWhereInput = {
+      categoryId: id,
+      ...(query
+        ? {
+            OR: [
+              { title: { contains: query, mode: 'insensitive' } },
+              { content: { contains: query, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+    };
+    const orderBy =
+      options.sortBy === 'popular'
+        ? [{ viewCount: 'desc' as const }, { id: 'asc' as const }]
+        : options.sortBy === 'az'
+          ? [{ title: 'asc' as const }, { id: 'asc' as const }]
+          : [{ createdAt: 'desc' as const }, { id: 'asc' as const }];
+    const [documents, total, viewSummary] = await Promise.all([
+      this.prisma.knowledgeDocument.findMany({
+        where,
+        skip: (page - 1) * limit,
+        take: limit,
+        include: {
+          category: true,
+          author: { select: { displayName: true, avatarSeed: true } },
+        },
+        orderBy,
+      }),
+      this.prisma.knowledgeDocument.count({ where }),
+      this.prisma.knowledgeDocument.aggregate({
+        where: { categoryId: id },
+        _sum: { viewCount: true },
+      }),
+    ]);
+    return {
+      ...category,
+      documents,
+      totalDocuments: category._count.documents,
+      totalViews: viewSummary._sum.viewCount ?? 0,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
   }
 
   // --- Document CRUD ---
@@ -216,25 +308,33 @@ Step-by-step instructions for installing GlobalProtect VPN and registering MFA v
     databaseIds?: string[];
   }) {
     const sanitizedContent = sanitizeHtml(data.content);
-    const document = await this.prisma.knowledgeDocument.create({
+    const links = {
+      applicationIds: [...new Set(data.applicationIds ?? [])],
+      assetIds: [...new Set(data.assetIds ?? [])],
+      vmIds: [...new Set(data.vmIds ?? [])],
+      databaseIds: [...new Set(data.databaseIds ?? [])],
+    };
+    const document = await this.prisma.$transaction(async (tx) => {
+      await this.assertNewDocumentLinksAreEligible(tx, links);
+      const created = await tx.knowledgeDocument.create({
       data: {
         title: data.title,
         categoryId: data.categoryId,
         authorId: data.authorId,
         content: sanitizedContent,
         applicationLinks: {
-          create: (data.applicationIds ?? []).map((applicationId) => ({
+          create: links.applicationIds.map((applicationId) => ({
             applicationId,
           })),
         },
         assetLinks: {
-          create: (data.assetIds ?? []).map((assetId) => ({ assetId })),
+          create: links.assetIds.map((assetId) => ({ assetId })),
         },
         vmLinks: {
-          create: (data.vmIds ?? []).map((vmId) => ({ vmId })),
+          create: links.vmIds.map((vmId) => ({ vmId })),
         },
         databaseLinks: {
-          create: (data.databaseIds ?? []).map((databaseId) => ({
+          create: links.databaseIds.map((databaseId) => ({
             databaseId,
           })),
         },
@@ -263,25 +363,33 @@ Step-by-step instructions for installing GlobalProtect VPN and registering MFA v
       },
     });
 
-    await this.prisma.auditLog.create({
+      await tx.auditLog.create({
       data: {
         userId: data.authorId,
         action: AuditAction.CREATE_KB_DOCUMENT,
-        targetId: document.id,
+        targetId: created.id,
         details: JSON.stringify({
-          title: document.title,
-          categoryId: document.categoryId,
+          title: created.title,
+          categoryId: created.categoryId,
         }),
       },
+    });
+      return created;
     });
 
     return document;
   }
 
-  async findAllDocuments(categoryId?: string) {
-    return this.prisma.knowledgeDocument.findMany({
-      where: categoryId ? { categoryId } : undefined,
-      include: {
+  async findAllDocuments(categoryId?: string, page = 1, limit = 50) {
+    const safePage = Math.max(1, Math.floor(page || 1));
+    const safeLimit = Math.min(Math.max(1, Math.floor(limit || 50)), 100);
+    const where = categoryId ? { categoryId } : undefined;
+    const [documents, total] = await Promise.all([
+      this.prisma.knowledgeDocument.findMany({
+        where,
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
+        include: {
         category: true,
         author: {
           select: { id: true, displayName: true, username: true },
@@ -304,9 +412,18 @@ Step-by-step instructions for installing GlobalProtect VPN and registering MFA v
             database: { select: { id: true, name: true, engine: true } },
           },
         },
-      },
-      orderBy: { updatedAt: 'desc' },
-    });
+        },
+        orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+      }),
+      this.prisma.knowledgeDocument.count({ where }),
+    ]);
+    return {
+      data: documents,
+      total,
+      page: safePage,
+      limit: safeLimit,
+      totalPages: Math.ceil(total / safeLimit),
+    };
   }
 
   async searchDocuments(q: string, limit = 50) {
@@ -415,6 +532,12 @@ Step-by-step instructions for installing GlobalProtect VPN and registering MFA v
   ) {
     const { applicationIds, assetIds, vmIds, databaseIds, ...documentData } =
       data;
+    const submittedIds = {
+      applicationIds: applicationIds === undefined ? undefined : [...new Set(applicationIds)],
+      assetIds: assetIds === undefined ? undefined : [...new Set(assetIds)],
+      vmIds: vmIds === undefined ? undefined : [...new Set(vmIds)],
+      databaseIds: databaseIds === undefined ? undefined : [...new Set(databaseIds)],
+    };
     const updateData = { ...documentData };
     if (typeof updateData.content === 'string') {
       updateData.content = sanitizeHtml(updateData.content);
@@ -430,22 +553,50 @@ Step-by-step instructions for installing GlobalProtect VPN and registering MFA v
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      if (applicationIds || assetIds || vmIds || databaseIds) {
+      const retained: {
+        applicationIds?: Set<string>;
+        assetIds?: Set<string>;
+        vmIds?: Set<string>;
+        databaseIds?: Set<string>;
+      } = {};
+      if (submittedIds.applicationIds !== undefined) {
+        const links = await tx.knowledgeDocumentApplication.findMany({ where: { documentId: id }, select: { applicationId: true } });
+        retained.applicationIds = new Set(links.map((link) => link.applicationId));
+      }
+      if (submittedIds.assetIds !== undefined) {
+        const links = await tx.knowledgeDocumentAsset.findMany({ where: { documentId: id }, select: { assetId: true } });
+        retained.assetIds = new Set(links.map((link) => link.assetId));
+      }
+      if (submittedIds.vmIds !== undefined) {
+        const links = await tx.knowledgeDocumentVm.findMany({ where: { documentId: id }, select: { vmId: true } });
+        retained.vmIds = new Set(links.map((link) => link.vmId));
+      }
+      if (submittedIds.databaseIds !== undefined) {
+        const links = await tx.knowledgeDocumentDatabase.findMany({ where: { documentId: id }, select: { databaseId: true } });
+        retained.databaseIds = new Set(links.map((link) => link.databaseId));
+      }
+      await this.assertNewDocumentLinksAreEligible(tx, submittedIds, retained);
+      if (
+        submittedIds.applicationIds !== undefined ||
+        submittedIds.assetIds !== undefined ||
+        submittedIds.vmIds !== undefined ||
+        submittedIds.databaseIds !== undefined
+      ) {
         await Promise.all([
-          applicationIds
+          submittedIds.applicationIds !== undefined
             ? tx.knowledgeDocumentApplication.deleteMany({
                 where: { documentId: id },
               })
             : Promise.resolve(),
-          assetIds
+          submittedIds.assetIds !== undefined
             ? tx.knowledgeDocumentAsset.deleteMany({
                 where: { documentId: id },
               })
             : Promise.resolve(),
-          vmIds
+          submittedIds.vmIds !== undefined
             ? tx.knowledgeDocumentVm.deleteMany({ where: { documentId: id } })
             : Promise.resolve(),
-          databaseIds
+          submittedIds.databaseIds !== undefined
             ? tx.knowledgeDocumentDatabase.deleteMany({
                 where: { documentId: id },
               })
@@ -453,33 +604,33 @@ Step-by-step instructions for installing GlobalProtect VPN and registering MFA v
         ]);
       }
 
-      return tx.knowledgeDocument.update({
+      const result = await tx.knowledgeDocument.update({
         where: { id },
         data: {
           ...updateData,
-          ...(applicationIds
+          ...(submittedIds.applicationIds !== undefined
             ? {
                 applicationLinks: {
-                  create: applicationIds.map((applicationId) => ({
+                  create: submittedIds.applicationIds.map((applicationId) => ({
                     applicationId,
                   })),
                 },
               }
             : {}),
-          ...(assetIds
+          ...(submittedIds.assetIds !== undefined
             ? {
                 assetLinks: {
-                  create: assetIds.map((assetId) => ({ assetId })),
+                  create: submittedIds.assetIds.map((assetId) => ({ assetId })),
                 },
               }
             : {}),
-          ...(vmIds
-            ? { vmLinks: { create: vmIds.map((vmId) => ({ vmId })) } }
+          ...(submittedIds.vmIds !== undefined
+            ? { vmLinks: { create: submittedIds.vmIds.map((vmId) => ({ vmId })) } }
             : {}),
-          ...(databaseIds
+          ...(submittedIds.databaseIds !== undefined
             ? {
                 databaseLinks: {
-                  create: databaseIds.map((databaseId) => ({ databaseId })),
+                  create: submittedIds.databaseIds.map((databaseId) => ({ databaseId })),
                 },
               }
             : {}),
@@ -507,42 +658,37 @@ Step-by-step instructions for installing GlobalProtect VPN and registering MFA v
           },
         },
       });
+      if (userId) {
+        await tx.auditLog.create({
+          data: {
+            userId,
+            action: AuditAction.UPDATE_KB_DOCUMENT,
+            targetId: id,
+            details: JSON.stringify({ title: result.title, categoryId: result.categoryId }),
+          },
+        });
+      }
+      return result;
     });
-
-    if (userId) {
-      await this.prisma.auditLog.create({
-        data: {
-          userId,
-          action: AuditAction.UPDATE_KB_DOCUMENT,
-          targetId: id,
-          details: JSON.stringify({
-            title: updated.title,
-            categoryId: updated.categoryId,
-          }),
-        },
-      });
-    }
 
     return updated;
   }
 
   async removeDocument(id: string, userId?: string) {
-    const deleted = await this.prisma.knowledgeDocument.delete({
-      where: { id },
+    return this.prisma.$transaction(async (tx) => {
+      const deleted = await tx.knowledgeDocument.delete({ where: { id } });
+      if (userId) {
+        await tx.auditLog.create({
+          data: {
+            userId,
+            action: AuditAction.DELETE_KB_DOCUMENT,
+            targetId: id,
+            details: JSON.stringify({ title: deleted.title }),
+          },
+        });
+      }
+      return deleted;
     });
-
-    if (userId) {
-      await this.prisma.auditLog.create({
-        data: {
-          userId,
-          action: AuditAction.DELETE_KB_DOCUMENT,
-          targetId: id,
-          details: JSON.stringify({ title: deleted.title }),
-        },
-      });
-    }
-
-    return deleted;
   }
 
   async recordImageUpload(filename: string, userId: string) {

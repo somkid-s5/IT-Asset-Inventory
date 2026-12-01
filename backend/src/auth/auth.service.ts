@@ -1,10 +1,14 @@
-import { AuditAction } from '@prisma/client';
+import { AuditAction } from '../generated/prisma/client';
 import {
   Injectable,
   UnauthorizedException,
   ConflictException,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { createHash } from 'node:crypto';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 import * as bcrypt from 'bcrypt';
@@ -12,11 +16,44 @@ import { PrismaService } from '../prisma/prisma.service';
 import { createAvatarSeed } from './avatar-seed';
 
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(AuthService.name);
+  private cleanupTimer?: NodeJS.Timeout;
+  private readonly cleanupTasks = new Set<Promise<void>>();
+
   constructor(
     private prisma: PrismaService,
     private jwtService: JwtService,
   ) {}
+
+  onModuleInit() {
+    this.cleanupTimer = setInterval(() => {
+      this.startRevocationCleanup();
+    }, 60 * 60 * 1000);
+    this.cleanupTimer.unref();
+    this.startRevocationCleanup();
+  }
+
+  async onModuleDestroy() {
+    if (this.cleanupTimer) clearInterval(this.cleanupTimer);
+    await Promise.all(this.cleanupTasks);
+  }
+
+  private startRevocationCleanup() {
+    const task = this.purgeExpiredRevocations();
+    this.cleanupTasks.add(task);
+    void task.finally(() => this.cleanupTasks.delete(task));
+  }
+
+  private async purgeExpiredRevocations() {
+    try {
+      await this.prisma.tokenBlocklist.deleteMany({
+        where: { expiresAt: { lte: new Date() } },
+      });
+    } catch (error) {
+      this.logger.warn(`Unable to purge expired token revocations: ${String(error)}`);
+    }
+  }
 
   async getUserCount() {
     return this.prisma.user.count();
@@ -30,7 +67,7 @@ export class AuthService {
     const user = await this.prisma.$transaction(async (tx) => {
       // Serializes the bootstrap decision so two first registrations cannot
       // both receive ADMIN. The key is a fixed application-level lock ID.
-      await tx.$executeRawUnsafe('SELECT pg_advisory_xact_lock(812734)');
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(812734)`;
       const existingUser = await tx.user.findUnique({ where: { username } });
       if (existingUser) throw new ConflictException('Username already exists');
 
@@ -71,6 +108,7 @@ export class AuthService {
         username: user.username,
         role: user.role,
         mustChangePassword: user.mustChangePassword,
+        sv: user.sessionVersion,
       }),
       user: {
         id: user.id,
@@ -80,6 +118,7 @@ export class AuthService {
         avatarImage: user.avatarImage,
         role: user.role,
         mustChangePassword: user.mustChangePassword,
+        sv: user.sessionVersion,
       },
     };
   }
@@ -144,6 +183,7 @@ export class AuthService {
         username: user.username,
         role: user.role,
         mustChangePassword: user.mustChangePassword,
+        sv: user.sessionVersion,
       }),
       user: {
         id: user.id,
@@ -258,42 +298,73 @@ export class AuthService {
 
     const passwordHash = await bcrypt.hash(newPassword, 10);
 
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        passwordHash,
-        mustChangePassword: false,
-      },
+    const updatedUser = await this.prisma.$transaction(async (tx) => {
+      const changed = await tx.user.updateMany({
+        where: {
+          id: userId,
+          deletedAt: null,
+          passwordHash: user.passwordHash,
+        },
+        data: {
+          passwordHash,
+          mustChangePassword: false,
+          sessionVersion: { increment: 1 },
+        },
+      });
+      if (changed.count !== 1) {
+        throw new UnauthorizedException(
+          'Password changed in another session. Sign in again.',
+        );
+      }
+      const current = await tx.user.findUniqueOrThrow({ where: { id: userId } });
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: AuditAction.CHANGE_OWN_PASSWORD,
+          targetId: userId,
+          details: JSON.stringify({ source: 'self-service' }),
+        },
+      });
+      return current;
     });
 
-    await this.prisma.auditLog.create({
-      data: {
-        userId,
-        action: AuditAction.CHANGE_OWN_PASSWORD,
-        targetId: userId,
-        details: JSON.stringify({
-          source: 'self-service',
-        }),
-      },
-    });
-
-    return { success: true };
+    return {
+      success: true,
+      access_token: this.jwtService.sign({
+        sub: updatedUser.id,
+        username: updatedUser.username,
+        role: updatedUser.role,
+        mustChangePassword: updatedUser.mustChangePassword,
+        sv: updatedUser.sessionVersion,
+      }),
+    };
   }
 
   async logout(token: string) {
     try {
-      const decoded: { exp?: number } | null = this.jwtService.decode(token);
-      const expiresAt = decoded?.exp
-        ? new Date(decoded.exp * 1000)
-        : new Date(Date.now() + 24 * 60 * 60 * 1000);
+      const verified = await this.jwtService.verifyAsync<{ exp?: number }>(
+        token,
+      );
+      if (!verified.exp || verified.exp * 1000 <= Date.now()) return;
+      const tokenHash = createHash('sha256').update(token).digest('hex');
+      const expiresAt = new Date(verified.exp * 1000);
 
       await this.prisma.tokenBlocklist.upsert({
-        where: { token },
-        create: { token, expiresAt },
+        where: { tokenHash },
+        create: { tokenHash, expiresAt },
         update: {},
       });
+      await this.purgeExpiredRevocations();
     } catch (err) {
-      console.error('Failed to blocklist token:', err);
+      if (
+        err instanceof Error &&
+        (err.name === 'JsonWebTokenError' ||
+          err.name === 'TokenExpiredError' ||
+          err.name === 'NotBeforeError')
+      ) {
+        return;
+      }
+      throw err;
     }
   }
 }

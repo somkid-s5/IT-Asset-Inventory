@@ -24,7 +24,6 @@ import {
   ChevronLeft,
   ChevronRight,
   MoreHorizontal,
-  Download,
   Archive,
   ArchiveRestore,
 } from "lucide-react";
@@ -116,7 +115,7 @@ export default function DbPage() {
   const [mounted, setMounted] = useState(false);
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { setHeader } = usePageHeader();
+  const { setHeader } = usePageHeader({ routePathname: "/dashboard/databases" });
 
   useEffect(() => {
     setMounted(true);
@@ -513,72 +512,6 @@ export default function DbPage() {
     } finally {
       setDeleteLoading(false);
     }
-  };
-
-  const handleExport = () => {
-    const exportData = databases.map((db) => ({
-      Name: db.name,
-      Engine: db.engine,
-      Version: db.version || "",
-      Environment: db.environment || "",
-      Host: getHostLabel(db),
-      IP: db.ipAddress || "",
-      Port: db.port || "",
-      Status: db.status || "",
-      "Responsible Party": db.responsibleParty || "",
-      "Operational Client IP Metadata": (db.operationalClientIps ?? []).join(
-        ", ",
-      ),
-      Accounts: db.accountsCount,
-    }));
-
-    if (exportData.length === 0) {
-      toast.error("No data to export");
-      return;
-    }
-
-    const headers = Object.keys(exportData[0]).join(",");
-    const csvRows = exportData.map((row) =>
-      Object.values(row)
-        .map((val) => `"${String(val ?? "").replace(/"/g, '""')}"`)
-        .join(","),
-    );
-
-    const BOM = "\uFEFF";
-    const csvString = BOM + [headers, ...csvRows].join("\n");
-    const blob = new Blob([csvString], { type: "application/octet-stream" });
-    const url = window.URL.createObjectURL(blob);
-
-    const link = document.createElement("a");
-    const fileName = `Databases_Export_${new Date().toLocaleDateString("th-TH").replace(/\//g, "-")}.csv`;
-
-    link.href = url;
-    link.setAttribute("download", fileName);
-    link.download = fileName;
-
-    document.body.appendChild(link);
-
-    const event = new MouseEvent("click", {
-      bubbles: true,
-      cancelable: true,
-      view: window,
-    });
-    link.dispatchEvent(event);
-
-    void api
-      .post("/audit-logs/export", {
-        resource: "databases",
-        count: exportData.length,
-        query: searchTerm.trim() || undefined,
-      })
-      .catch(() => undefined);
-
-    setTimeout(() => {
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(url);
-    }, 200);
-
-    toast.success("Exported all items in current view");
   };
 
   return (

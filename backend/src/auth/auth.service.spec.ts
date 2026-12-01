@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { JwtService } from '@nestjs/jwt';
 import { UnauthorizedException, ConflictException } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
+import { installPrismaTransactionTestSupport } from '../../test/prisma-transaction-test-support';
 
 jest.mock('bcrypt', () => ({
   compare: jest.fn(),
@@ -23,6 +24,7 @@ describe('AuthService', () => {
     passwordHash: 'hashedpassword',
     role: 'VIEWER',
     mustChangePassword: true,
+    sessionVersion: 0,
   };
 
   const mockPrisma = {
@@ -31,25 +33,31 @@ describe('AuthService', () => {
       create: jest.fn(),
       count: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUniqueOrThrow: jest.fn().mockResolvedValue({ ...mockUser, mustChangePassword: false, sessionVersion: 1 }),
     },
     auditLog: {
       create: jest.fn(),
     },
     tokenBlocklist: {
       upsert: jest.fn(),
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
     $transaction: jest.fn(),
   };
+  installPrismaTransactionTestSupport(mockPrisma);
 
   const mockJwt = {
     sign: jest.fn().mockReturnValue('jwt-token'),
     decode: jest.fn(),
+    verifyAsync: jest.fn().mockResolvedValue({ exp: Math.floor(Date.now() / 1000) + 60 }),
   };
 
   type MockTransactionClient = {
     user: typeof mockPrisma.user;
     auditLog: typeof mockPrisma.auditLog;
-    $executeRawUnsafe: jest.Mock;
+    tokenBlocklist: typeof mockPrisma.tokenBlocklist;
+    $executeRaw: jest.Mock;
   };
 
   beforeEach(async () => {
@@ -59,7 +67,8 @@ describe('AuthService', () => {
           callback({
             user: mockPrisma.user,
             auditLog: mockPrisma.auditLog,
-            $executeRawUnsafe: jest.fn(),
+            tokenBlocklist: mockPrisma.tokenBlocklist,
+            $executeRaw: jest.fn(),
           }),
         ),
     );
@@ -164,11 +173,16 @@ describe('AuthService', () => {
         'newpassword',
       );
 
-      expect(mockPrisma.user.update).toHaveBeenCalledWith({
-        where: { id: 'user-id-1' },
+      expect(mockPrisma.user.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'user-id-1',
+          deletedAt: null,
+          passwordHash: 'hashedpassword',
+        },
         data: {
           passwordHash: 'newhash',
           mustChangePassword: false,
+          sessionVersion: { increment: 1 },
         },
       });
     });
@@ -252,9 +266,11 @@ describe('AuthService', () => {
     });
 
     it('should handle error if token payload is invalid', async () => {
-      mockJwt.decode.mockReturnValue(null);
+      const invalidTokenError = new Error('invalid token');
+      invalidTokenError.name = 'JsonWebTokenError';
+      mockJwt.verifyAsync.mockRejectedValueOnce(invalidTokenError);
       await service.logout('bad-token');
-      expect(mockPrisma.tokenBlocklist.upsert).toHaveBeenCalled();
+      expect(mockPrisma.tokenBlocklist.upsert).not.toHaveBeenCalled();
     });
   });
 });
