@@ -170,9 +170,9 @@ jobs:
       - name: Start backend and frontend
         run: |
           cd backend
-          npx dotenv -e ../.env -- npm run start:prod > /tmp/asset-backend.log 2>&1 &
+          NODE_ENV=development nohup npx dotenv -e ../.env -- npm run start:prod > /tmp/asset-backend.log 2>&1 </dev/null &
           cd ../frontend
-          npm run start -- --hostname 127.0.0.1 > /tmp/asset-frontend.log 2>&1 &
+          NODE_ENV=development nohup npm run dev -- --hostname 127.0.0.1 > /tmp/asset-frontend.log 2>&1 </dev/null &
       - name: Wait for readiness
         run: |
           for attempt in $(seq 1 60); do
