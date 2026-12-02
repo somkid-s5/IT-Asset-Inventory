@@ -172,7 +172,7 @@ jobs:
           cd backend
           NODE_ENV=development nohup npx dotenv -e ../.env -- npm run start:prod > /tmp/asset-backend.log 2>&1 </dev/null &
           cd ../frontend
-          NODE_ENV=development nohup npm run dev -- --hostname 127.0.0.1 > /tmp/asset-frontend.log 2>&1 </dev/null &
+          PORT=3000 NODE_ENV=development nohup npm run dev -- --hostname 127.0.0.1 --port 3000 > /tmp/asset-frontend.log 2>&1 </dev/null &
       - name: Wait for readiness
         run: |
           for attempt in $(seq 1 60); do
