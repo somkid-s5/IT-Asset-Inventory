@@ -4,7 +4,7 @@
 
 **An internal infrastructure inventory and documentation workspace**
 
-![SysOps operations dashboard](docs/images/dashboard.png)
+![SysOps product cover](assets/readme/cover.svg)
 
 ![Next.js](https://img.shields.io/badge/Next.js-Frontend-black?logo=next.js)
 ![NestJS](https://img.shields.io/badge/NestJS-Backend-e0234e?logo=nestjs)
