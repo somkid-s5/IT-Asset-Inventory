@@ -35,11 +35,19 @@ SysOps is an internal IT inventory registry for hardware assets, virtual machine
 |:---:|:---:|
 | ![SysOps Dashboard](docs/images/dashboard.png) | ![Asset Inventory](docs/images/assets.png) |
 
-| Virtual Machines & vCenter Discovery |
-|:---:|
-| ![Virtual Machines](docs/images/virtual-machines.png) |
+| Virtual Machines & vCenter Discovery | Application Registry |
+|:---:|:---:|
+| ![Virtual Machines](docs/images/virtual-machines.png) | ![Application registry](docs/agents/ux-audit-2026-11-18/evidence/desktop-applications.png) |
 
-*Screenshots captured from a local development instance running seeded sample data.*
+| Database Inventory | Data Quality |
+|:---:|:---:|
+| ![Database inventory](docs/agents/ux-audit-2026-11-18/evidence/desktop-databases.png) | ![Data quality](docs/agents/ux-audit-2026-11-18/evidence/desktop-data-quality.png) |
+
+| Knowledge Base |
+|:---:|
+| ![Knowledge base](docs/agents/ux-audit-2026-11-18/evidence/desktop-docs.png) |
+
+*The three original screenshots show seeded local development data. Application, database, data-quality and knowledge-base captures are from the November 18, 2026 local UX audit; they illustrate test-environment workflows, not production inventory.*
 
 ## Tech stack
 
