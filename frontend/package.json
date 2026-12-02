@@ -80,7 +80,7 @@
     "@tiptap/react": "^3.31.3",
     "postcss": "^8.5.10",
     "postcss-selector-parser": "^6.1.5",
-    "minimatch": "11.0.1",
+    "minimatch": "^11.0.8",
     "cross-spawn": "^7.1.2",
     "sharp": "^0.35.0"
   },
