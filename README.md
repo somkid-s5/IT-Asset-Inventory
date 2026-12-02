@@ -1,4 +1,19 @@
+<div align="center">
+
 # SysOps — IT Inventory Registry
+
+**An internal infrastructure inventory and documentation workspace**
+
+![SysOps operations dashboard](docs/images/dashboard.png)
+
+![Next.js](https://img.shields.io/badge/Next.js-Frontend-black?logo=next.js)
+![NestJS](https://img.shields.io/badge/NestJS-Backend-e0234e?logo=nestjs)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Database-4169e1?logo=postgresql)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ed?logo=docker)
+
+</div>
+
+## Overview
 
 SysOps is an internal IT inventory registry for hardware assets, virtual machines, databases, credentials, and technical documentation. The product is intentionally focused on trustworthy inventory data; ticketing and SLA management are not included.
 
@@ -6,14 +21,15 @@ SysOps is an internal IT inventory registry for hardware assets, virtual machine
 
 ## Features
 
-- Asset, VM, and database inventory with controlled access
+- Asset, VM, application, and database inventory with controlled access
+- Application records linking related infrastructure and documentation
 - vCenter source management and VM discovery
 - Knowledge Base for internal technical documentation
-- Dashboard summary for records that need review
+- Dashboard and data-quality review for inventory records
 - Detailed encrypted inventory workbook export for team hand-off
 - Audit logging, encrypted credentials, JWT authentication, and role-based access control
 
-## Screenshots
+## Product screenshots
 
 | Operations Dashboard | Asset Inventory |
 |:---:|:---:|
@@ -25,7 +41,7 @@ SysOps is an internal IT inventory registry for hardware assets, virtual machine
 
 *Screenshots captured from a local development instance running seeded sample data.*
 
-## Stack
+## Tech stack
 
 - Frontend: Next.js, React, Tailwind CSS, TanStack Query/Table
 - Backend: NestJS, Prisma, PostgreSQL
@@ -121,4 +137,4 @@ npm run build
 npm run test:e2e  # Requires the API, PostgreSQL, and frontend test configuration
 ```
 
-For the latest acceptance results and remaining team-deployment gates, see [release readiness checked through 2026-11-17](docs/release-readiness-2026-11-17.md). For install/upgrade/HTTPS steps, see the [deployment guide](docs/DEPLOYMENT_GUIDE.md); for recovery, see the [backup and recovery contract](docs/backup-recovery.md).
+For the documented acceptance baseline and remaining team-deployment gates, see [release readiness checked through 2026-11-17](docs/release-readiness-2026-11-17.md). For install/upgrade/HTTPS steps, see the [deployment guide](docs/DEPLOYMENT_GUIDE.md); for recovery, see the [backup and recovery contract](docs/backup-recovery.md).
