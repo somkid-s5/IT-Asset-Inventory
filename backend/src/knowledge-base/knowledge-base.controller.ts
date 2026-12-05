@@ -105,7 +105,8 @@ export class KnowledgeBaseController {
       );
     }
 
-    const uploadDir = path.join(process.cwd(), 'uploads', 'kb');
+    const baseDir = process.env.VERCEL ? '/tmp' : process.cwd();
+    const uploadDir = path.join(baseDir, 'uploads', 'kb');
     await fs.promises.mkdir(uploadDir, { recursive: true });
     const filename = `${randomUUID()}${signature.extension}`;
     const filePath = path.join(uploadDir, filename);
@@ -125,7 +126,8 @@ export class KnowledgeBaseController {
   @Get('images/:filename')
   serveImage(@Param('filename') filename: string, @Res() res: Response) {
     const safeName = path.basename(filename);
-    const filePath = path.join(process.cwd(), 'uploads', 'kb', safeName);
+    const baseDir = process.env.VERCEL ? '/tmp' : process.cwd();
+    const filePath = path.join(baseDir, 'uploads', 'kb', safeName);
     if (!fs.existsSync(filePath)) {
       res.status(404).json({ message: 'Image not found' });
       return;

@@ -21,7 +21,9 @@ export class UploadsController {
       throw new BadRequestException('Filepath is required');
     }
 
-    const uploadsPath = resolve(process.cwd(), 'uploads');
+    const uploadsPath = process.env.VERCEL
+      ? resolve('/tmp', 'uploads')
+      : resolve(process.cwd(), 'uploads');
     const requestedPath = resolve(uploadsPath, filepath);
     const requestedRelative = relative(uploadsPath, requestedPath);
     if (

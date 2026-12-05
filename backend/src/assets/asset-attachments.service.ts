@@ -14,7 +14,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 
-const UPLOAD_DIR = path.join(process.cwd(), 'uploads', 'assets');
+const UPLOAD_DIR = process.env.VERCEL
+  ? path.join('/tmp', 'uploads', 'assets')
+  : path.join(process.cwd(), 'uploads', 'assets');
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
 const ALLOWED_MIME_TYPES = [
   'image/jpeg',

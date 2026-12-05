@@ -109,7 +109,8 @@ export class AssetAttachmentsController {
   serveFile(@Param('filename') filename: string, @Res() res: Response) {
     // Sanitize filename to prevent path traversal
     const safeName = path.basename(filename);
-    const filePath = path.join(process.cwd(), 'uploads', 'assets', safeName);
+    const baseDir = process.env.VERCEL ? '/tmp' : process.cwd();
+    const filePath = path.join(baseDir, 'uploads', 'assets', safeName);
     if (!fs.existsSync(filePath)) {
       res.status(404).json({ message: 'File not found' });
       return;
