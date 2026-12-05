@@ -2,9 +2,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execSync } = require('node:child_process');
 
-// Ensure an empty public directory exists as Vercel's outputDirectory so
+// Ensure a non-empty public directory exists as Vercel's outputDirectory so
 // compiled backend code in dist/ is never exposed as static HTTP files.
-fs.mkdirSync(path.join(__dirname, '..', 'public'), { recursive: true });
+const publicDir = path.join(__dirname, '..', 'public');
+fs.mkdirSync(publicDir, { recursive: true });
+fs.writeFileSync(
+  path.join(publicDir, 'robots.txt'),
+  'User-agent: *\nDisallow: /\n',
+  'utf8',
+);
 
 const dbUrl = (process.env.DATABASE_URL || '').trim();
 if (!dbUrl) {
