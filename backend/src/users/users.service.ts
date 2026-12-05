@@ -9,6 +9,7 @@ import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { createAvatarSeed } from '../auth/avatar-seed';
+import { isProtectedDemoUsername } from '../demo/demo.config';
 
 const ACTIVE_ADMIN_LOCK_KEY = 23_819_470_231n;
 
@@ -139,6 +140,7 @@ export class UsersService {
         where: { id: userId },
         select: {
           id: true,
+          username: true,
           role: true,
           deletedAt: true,
         },
@@ -146,6 +148,12 @@ export class UsersService {
 
       if (!user || user.deletedAt) {
         throw new NotFoundException('User not found');
+      }
+
+      if (isProtectedDemoUsername(user.username)) {
+        throw new BadRequestException(
+          'Core demo accounts are protected in Demo Mode.',
+        );
       }
 
       if (user.id === currentUserId && role !== Role.ADMIN) {
@@ -214,6 +222,11 @@ export class UsersService {
       if (!user || user.deletedAt) {
         throw new NotFoundException('User not found');
       }
+      if (isProtectedDemoUsername(user.username)) {
+        throw new BadRequestException(
+          'Core demo accounts are protected in Demo Mode.',
+        );
+      }
       if (user.id === currentUserId) {
         throw new BadRequestException('You cannot delete your own account');
       }
@@ -257,6 +270,12 @@ export class UsersService {
 
     if (!user || user.deletedAt) {
       throw new NotFoundException('User not found');
+    }
+
+    if (isProtectedDemoUsername(user.username)) {
+      throw new BadRequestException(
+        'Core demo accounts are protected in Demo Mode.',
+      );
     }
 
     const passwordHash = await bcrypt.hash(password, 10);

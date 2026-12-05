@@ -2,11 +2,13 @@ import { AuditAction } from '../generated/prisma/client';
 import {
   Injectable,
   UnauthorizedException,
+  BadRequestException,
   ConflictException,
   Logger,
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
+import { isProtectedDemoUsername } from '../demo/demo.config';
 import { JwtService } from '@nestjs/jwt';
 import { createHash } from 'node:crypto';
 import { LoginDto } from './dto/login.dto';
@@ -218,6 +220,12 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
       throw new UnauthorizedException('User not found');
     }
 
+    if (isProtectedDemoUsername(user.username)) {
+      throw new BadRequestException(
+        'Password changes are disabled for core demo accounts in Demo Mode.',
+      );
+    }
+
     return {
       user: {
         id: user.id,
@@ -285,6 +293,12 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
 
     if (!user) {
       throw new UnauthorizedException('User not found');
+    }
+
+    if (isProtectedDemoUsername(user.username)) {
+      throw new BadRequestException(
+        'Password changes are disabled for core demo accounts in Demo Mode.',
+      );
     }
 
     const isPasswordValid = await bcrypt.compare(

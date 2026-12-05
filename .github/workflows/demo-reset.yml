@@ -1,0 +1,21 @@
+name: Daily Demo Reset
+
+on:
+  schedule:
+    - cron: "0 20 * * *" # 03:00 UTC+7
+  workflow_dispatch:
+
+jobs:
+  reset-demo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger SysOps demo reset endpoint
+        env:
+          DEMO_RESET_SECRET: ${{ secrets.DEMO_RESET_SECRET }}
+        run: |
+          if [ -z "$DEMO_RESET_SECRET" ]; then
+            echo "DEMO_RESET_SECRET secret is not set; skipping."
+            exit 0
+          fi
+          curl -fsS -X POST "https://demo-sysops.smart-th.com/api/demo/reset" \
+            -H "x-demo-reset-secret: ${DEMO_RESET_SECRET}"

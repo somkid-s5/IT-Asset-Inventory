@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "buildCommand": "npx prisma generate && npm run build && node scripts/vercel-postbuild.cjs",
+  "rewrites": [
+    { "source": "/(.*)", "destination": "/api/index.cjs" }
+  ],
+  "functions": {
+    "api/index.cjs": {
+      "includeFiles": "dist/**",
+      "maxDuration": 30
+    }
+  }
+}

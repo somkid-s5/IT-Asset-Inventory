@@ -21,6 +21,7 @@ import { useRouter, usePathname } from "next/navigation";
 import { useTheme } from "next-themes";
 import { motion, AnimatePresence } from "framer-motion";
 import { GlobalSearch } from "@/components/GlobalSearch";
+import { DemoBanner } from "@/components/DemoBanner";
 
 interface AppLayoutProps {
   children: ReactNode;
@@ -133,6 +134,7 @@ function AppLayoutFrame({ children }: AppLayoutProps) {
 
   return (
     <div className="app-backdrop min-h-screen">
+      <DemoBanner />
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[80] focus:rounded-lg focus:bg-background focus:px-4 focus:py-3 focus:text-foreground focus:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"

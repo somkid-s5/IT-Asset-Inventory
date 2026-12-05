@@ -1,6 +1,6 @@
 import { PrismaPg } from '@prisma/adapter-pg';
 
-const MAX_CONNECTIONS = 10;
+const MAX_CONNECTIONS = process.env.VERCEL ? 5 : 10;
 const CONNECTION_TIMEOUT_MS = 5_000;
 const IDLE_TIMEOUT_MS = 300_000;
 

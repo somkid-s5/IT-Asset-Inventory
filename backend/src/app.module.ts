@@ -19,6 +19,7 @@ import { ApplicationsModule } from './applications/applications.module';
 import { SearchModule } from './search/search.module';
 import { ExportModule } from './export/export.module';
 import { RelationPickerModule } from './relation-picker/relation-picker.module';
+import { DemoModule } from './demo/demo.module';
 
 @Module({
   imports: [
@@ -45,6 +46,7 @@ import { RelationPickerModule } from './relation-picker/relation-picker.module';
     SearchModule,
     ExportModule,
     RelationPickerModule,
+    DemoModule,
   ],
   controllers: [AppController],
   providers: [
