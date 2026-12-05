@@ -12,11 +12,17 @@ fs.writeFileSync(
   'utf8',
 );
 
-const dbUrl = (process.env.DATABASE_URL || '').trim();
+const dbUrl = (process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL || '').trim();
 if (!dbUrl) {
   console.log('Skipping prisma migrate deploy: DATABASE_URL is not configured yet.');
   process.exit(0);
 }
 
 console.log('Running prisma migrate deploy...');
-execSync('npx prisma migrate deploy', { stdio: 'inherit' });
+execSync('npx prisma migrate deploy', {
+  stdio: 'inherit',
+  env: {
+    ...process.env,
+    DATABASE_URL: dbUrl,
+  },
+});
