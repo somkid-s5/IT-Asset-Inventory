@@ -15,9 +15,9 @@
 
 ## Overview
 
-SysOps is an internal IT inventory registry for hardware assets, virtual machines, databases, credentials, and technical documentation. The product is intentionally focused on trustworthy inventory data; ticketing and SLA management are not included.
+SysOps is an internal IT inventory registry for applications, hardware assets, virtual machines, databases, credentials, and technical documentation. The product is intentionally focused on trustworthy inventory data; ticketing and SLA management are not included.
 
-สำหรับวิธีใช้ของทีม บทบาทผู้ใช้ การจัดการข้อมูลและความลับ และขั้นตอนดูแลระบบ อ่าน [คู่มือผู้ใช้และผู้ดูแลภาษาไทย](docs/คู่มือผู้ใช้และผู้ดูแล.md) ก่อนเริ่มใช้งานจริง
+For team workflows, roles, secret handling and system administration, read the [Thai user and administrator guide](docs/คู่มือผู้ใช้และผู้ดูแล.md) before deployment.
 
 ## Features
 
@@ -51,8 +51,8 @@ SysOps is an internal IT inventory registry for hardware assets, virtual machine
 
 ## Tech stack
 
-- Frontend: Next.js, React, Tailwind CSS, TanStack Query/Table
-- Backend: NestJS, Prisma, PostgreSQL
+- Frontend: Next.js 16.2, React 19, Tailwind CSS 4, TanStack Query/Table
+- Backend: NestJS 11, Prisma 7.10.1, PostgreSQL
 - Infrastructure: Docker Compose and VMware vCenter integration
 
 ## Local development
@@ -104,7 +104,7 @@ In a second terminal:
 
 ```powershell
 Set-Location frontend
-npm run dev
+npm run dev -- --port 3000
 ```
 
 The seed command is development-only, requires `ALLOW_DEVELOPMENT_SEED=true`, preserves existing records, and upserts repeatable fixtures. It refuses to run with `NODE_ENV=production`.
@@ -144,5 +144,7 @@ npm run test:unit
 npm run build
 npm run test:e2e  # Requires the API, PostgreSQL, and frontend test configuration
 ```
+
+See [current CI runs](https://github.com/somkid-s5/IT-Asset-Inventory/actions) for build and browser acceptance results. The latest CI configuration explicitly pins the frontend to port 3000 to avoid the backend environment port conflict.
 
 For the documented acceptance baseline and remaining team-deployment gates, see [release readiness checked through 2026-11-17](docs/release-readiness-2026-11-17.md). For install/upgrade/HTTPS steps, see the [deployment guide](docs/DEPLOYMENT_GUIDE.md); for recovery, see the [backup and recovery contract](docs/backup-recovery.md).
