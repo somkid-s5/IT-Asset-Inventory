@@ -6,6 +6,8 @@
 
 ![SysOps product cover](assets/readme/cover.svg)
 
+[![Live Full-Stack Demo](https://img.shields.io/badge/Live_Demo-demo--sysops.smart--th.com-0F766E?style=for-the-badge)](https://demo-sysops.smart-th.com)
+
 ![Next.js](https://img.shields.io/badge/Next.js-Frontend-black?logo=next.js)
 ![NestJS](https://img.shields.io/badge/NestJS-Backend-e0234e?logo=nestjs)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Database-4169e1?logo=postgresql)
@@ -18,6 +20,13 @@
 SysOps is an internal IT inventory registry for applications, hardware assets, virtual machines, databases, credentials, and technical documentation. The product is intentionally focused on trustworthy inventory data; ticketing and SLA management are not included.
 
 For team workflows, roles, secret handling and system administration, read the [Thai user and administrator guide](docs/คู่มือผู้ใช้และผู้ดูแล.md) before deployment.
+
+## Interactive Demo
+
+- **Live URL:** [https://demo-sysops.smart-th.com](https://demo-sysops.smart-th.com)
+- **Architecture:** Next.js frontend + NestJS serverless API on Vercel backed by Neon PostgreSQL (seeded with assets, VMs, databases, applications, and KB docs).
+- **Features:** 1-Click Role Login & instant top-banner role switcher (`ADMIN`, `EDITOR`, `VIEWER`) to test RBAC live, Demo Sign-Up (`EDITOR` role), protected seed accounts, and daily 03:00 UTC+7 automatic reset (`.github/workflows/demo-reset.yml`).
+- **Isolation:** All demo routes and banner UI are gated behind `DEMO_MODE=true` / `NEXT_PUBLIC_DEMO_MODE=true` (disabled by default).
 
 ## Features
 
