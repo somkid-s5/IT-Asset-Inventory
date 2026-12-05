@@ -1,6 +1,7 @@
 {
   "version": 2,
   "buildCommand": "npx prisma generate && npm run build && node scripts/vercel-postbuild.cjs",
+  "outputDirectory": "dist",
   "rewrites": [
     { "source": "/(.*)", "destination": "/api/index.js" }
   ],
