@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useAuth } from "@/contexts/AuthContext"
 import { isDemoMode } from "@/lib/demo"
+import { extractApiErrorMessage } from "@/lib/api-error"
 import { getSafeReturnTo as sanitizeReturnTo } from "@/lib/safe-return-to"
 import { toast } from "sonner"
 import apiClient from "@/services/api"
@@ -103,13 +104,7 @@ export default function LoginPage() {
       login(response.data.user, returnTo)
       toast.success(`Signed in as Demo ${role}`)
     } catch (error: unknown) {
-      const msg =
-        typeof error === "object" &&
-        error !== null &&
-        "response" in error &&
-        (error as { response?: { data?: { message?: string } } }).response?.data?.message
-          ? String((error as { response?: { data?: { message?: string } } }).response?.data?.message)
-          : "Unable to sign in to Demo account."
+      const msg = extractApiErrorMessage(error, "Unable to sign in to Demo account.")
       setLoginError(msg)
       toast.error(msg)
     } finally {
@@ -143,14 +138,7 @@ export default function LoginPage() {
       login(response.data.user, returnTo)
       toast.success("Demo account created! Welcome to SysOps.")
     } catch (error: unknown) {
-      const msg =
-        typeof error === "object" &&
-        error !== null &&
-        "response" in error &&
-        (error as { response?: { data?: { message?: string } } }).response?.data?.message
-          ? String((error as { response?: { data?: { message?: string } } }).response?.data?.message)
-          : "Could not create demo account."
-      setRegError(msg)
+      setRegError(extractApiErrorMessage(error, "Could not create demo account."))
     } finally {
       setLoading(false)
     }

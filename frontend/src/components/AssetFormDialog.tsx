@@ -2,6 +2,7 @@
 
 import type { FormEvent } from "react";
 import { useEffect, useState } from "react";
+import { extractApiErrorMessage } from "@/lib/api-error";
 import {
   Dialog,
   DialogContent,
@@ -844,17 +845,8 @@ export function AssetFormDialog({
 
       onSuccess();
       onOpenChange(false);
-    } catch (error: any) {
-      const errRes = error?.response?.data;
-      let message = "Failed to save asset";
-      if (errRes?.message) {
-        message = Array.isArray(errRes.message)
-          ? errRes.message.join(", ")
-          : errRes.message;
-      } else if (errRes?.error) {
-        message = errRes.error;
-      }
-      setSubmitError(message);
+    } catch (error: unknown) {
+      setSubmitError(extractApiErrorMessage(error, "Failed to save asset"));
     } finally {
       setLoading(false);
     }

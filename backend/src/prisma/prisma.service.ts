@@ -12,7 +12,13 @@ export class PrismaService
   implements OnModuleInit, OnApplicationShutdown
 {
   constructor() {
-    super({ adapter: createPrismaAdapter() });
+    super({
+      adapter: createPrismaAdapter(),
+      transactionOptions: {
+        maxWait: 15000,
+        timeout: 20000,
+      },
+    });
   }
 
   async onModuleInit() {

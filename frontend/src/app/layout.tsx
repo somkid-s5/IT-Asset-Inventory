@@ -62,7 +62,7 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
           <ReactQueryProvider>
             <AuthProvider>
               {children}
-              <Toaster richColors position="top-right" />
+              <Toaster richColors position="bottom-right" />
             </AuthProvider>
           </ReactQueryProvider>
         </ThemeProvider>

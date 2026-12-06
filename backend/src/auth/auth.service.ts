@@ -220,12 +220,6 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
       throw new UnauthorizedException('User not found');
     }
 
-    if (isProtectedDemoUsername(user.username)) {
-      throw new BadRequestException(
-        'Password changes are disabled for core demo accounts in Demo Mode.',
-      );
-    }
-
     return {
       user: {
         id: user.id,
