@@ -9,7 +9,7 @@
     "node": ">=24.22.3 <25"
   },
   "scripts": {
-    "build": "nest build && node scripts/rewrite-prisma-runtime-imports.cjs && node scripts/verify-prisma-runtime.cjs",
+    "build": "nest build && node scripts/copy-demo-assets.cjs && node scripts/rewrite-prisma-runtime-imports.cjs && node scripts/verify-prisma-runtime.cjs",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "nest start",
     "start:dev": "dotenv -e ../.env -- nest start --watch",

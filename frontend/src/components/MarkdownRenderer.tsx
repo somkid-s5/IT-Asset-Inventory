@@ -109,7 +109,7 @@ export function MarkdownRenderer({ content, className, titleToOmit }: MarkdownRe
                     width={1200}
                     height={630}
                     className="w-full h-auto"
-                    unoptimized={props.src?.startsWith('http') || props.src?.includes('/uploads/')}
+                    unoptimized={props.src?.startsWith('http') || props.src?.includes('/uploads/') || props.src?.startsWith('/api/')}
                   />
                 </div>
                 {props.alt && (

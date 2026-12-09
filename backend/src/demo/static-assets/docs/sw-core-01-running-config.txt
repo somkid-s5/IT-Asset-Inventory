@@ -1,0 +1,40 @@
+! SW-CORE-01 Running Configuration Baseline
+! Platform: Cisco Catalyst 9500-48Y4C (StackWise Virtual)
+! Software: Cisco IOS-XE 17.9.4a
+! Asset ID: SYS-SW-01 | Location: Bangkok DC1 Rack A01 (U40)
+!
+hostname SW-CORE-01
+!
+stackwise-virtual
+ domain 10
+!
+vlan 110
+ name VLAN-110-IAM
+vlan 120
+ name VLAN-120-APP
+vlan 130
+ name VLAN-130-DB
+vlan 140
+ name VLAN-140-OPS
+vlan 220
+ name VLAN-220-UAT
+!
+interface TwentyFiveGigE1/0/1
+ description ESXI-PROD-01-UPLINK-A
+ switchport mode trunk
+ switchport trunk allowed vlan 110,120,130,140,220
+ channel-group 11 mode active
+!
+interface TwentyFiveGigE1/0/47
+ description STACKWISE-VIRTUAL-LINK-1
+ stackwise-virtual link 1
+!
+interface TwentyFiveGigE1/0/48
+ description STACKWISE-VIRTUAL-LINK-2
+ stackwise-virtual link 1
+!
+interface Vlan140
+ description MGMT-SVI
+ ip address 10.10.9.1 255.255.255.0
+!
+end

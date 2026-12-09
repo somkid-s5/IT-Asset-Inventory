@@ -21,6 +21,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { AssetAttachmentsService } from './asset-attachments.service';
+import { resolveDemoStaticFile } from '../demo/demo-static-assets';
 
 interface AuthRequest {
   user: { id: string; role: string };
@@ -112,6 +113,11 @@ export class AssetAttachmentsController {
     const baseDir = process.env.VERCEL ? '/tmp' : process.cwd();
     const filePath = path.join(baseDir, 'uploads', 'assets', safeName);
     if (!fs.existsSync(filePath)) {
+      const demoFilePath = resolveDemoStaticFile('assets', safeName);
+      if (demoFilePath) {
+        res.sendFile(demoFilePath);
+        return;
+      }
       res.status(404).json({ message: 'File not found' });
       return;
     }

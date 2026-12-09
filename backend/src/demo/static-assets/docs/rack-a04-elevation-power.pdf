@@ -1,0 +1,53 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Length 628 >>
+stream
+BT
+/F1 16 Tf
+50 750 Td
+(Bangkok DC1 - Rack A04 Elevation & Power Allocation) Tj
+/F1 10 Tf
+0 -20 Td
+(Document ID: DC1-RACK-A04-2026 | Dual-Feed Redundant PDU \(A+B\)) Tj
+0 -16 Td
+0.2 0.2 0.2 rg
+0 -16 Td
+(U40-U42: Top-of-Rack Patch Panels \(OM4 Fiber + Cat6A\)) Tj
+0 -16 Td
+(U25-U26: ESXI-PROD-03 \(HPE DL380 Gen11\) - 2 x 1000W PSU) Tj
+0 -16 Td
+(U23-U24: ESXI-PROD-02 \(Dell R750\) - 2 x 1400W PSU) Tj
+0 -16 Td
+(U21-U22: ESXI-PROD-01 \(Dell R750\) - 2 x 1400W PSU) Tj
+0 -16 Td
+(Total Rack Draw: 3.4 kW / 10.0 kW Allocated \(34% Utilization\)) Tj
+0 -16 Td
+(Cooling: Cold Aisle Containment \(21.5 C Intake / 31.2 C Exhaust\)) Tj
+ET
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000311 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+990
+%%EOF

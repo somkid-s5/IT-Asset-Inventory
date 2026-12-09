@@ -1,0 +1,25 @@
+# Oracle Solaris 11.4 SRU 68 - ZFS Pool & Fault Baseline
+# Host: SPARC-CORE-01 (SYS-SPARC-01) | Serial: SN-ORCL-T81-001
+# Checked: Healthy Baseline Snapshot
+
+$ zpool list
+NAME      SIZE  ALLOC   FREE  CAP  DEDUP  HEALTH  ALTROOT
+rpool     556G   142G   414G  25%  1.00x  ONLINE  -
+oradata  2.18T   980G  1.20T  44%  1.00x  ONLINE  -
+
+$ zpool status -v oradata
+  pool: oradata
+ state: ONLINE
+  scan: scrub repaired 0 in 00:18:42 with 0 errors on Sun Dec 06 02:18:42 2026
+config:
+
+        NAME                                     STATE     READ WRITE CKSUM
+        oradata                                  ONLINE       0     0     0
+          mirror-0                               ONLINE       0     0     0
+            c0t600A0980383044314F2B504141413031d0  ONLINE       0     0     0
+            c0t600A0980383044314F2B504141413032d0  ONLINE       0     0     0
+
+errors: No known data errors
+
+$ fmadm faulty
+(No active hardware faults detected)

@@ -1,0 +1,69 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Length 1063 >>
+stream
+BT
+/F1 16 Tf
+50 750 Td
+(ESXi Production Compute Cluster - Hardware Specification) Tj
+/F1 10 Tf
+0 -20 Td
+(Bangkok DC1 | Cluster-PROD-01 \(SYS-ESXI-01, SYS-ESXI-02, SYS-ESXI-03\)) Tj
+0 -16 Td
+0.2 0.2 0.2 rg
+0 -16 Td
+(1. ESXI-PROD-01 \(SYS-ESXI-01\) - Dell PowerEdge R750) Tj
+0 -16 Td
+(   CPU: 2 x Intel Xeon Gold 6430 \(64 Cores / 128 Threads\)) Tj
+0 -16 Td
+(   RAM: 512 GB DDR5 \(16 x 32 GB\) | Storage: 4 x 960 GB NVMe) Tj
+0 -16 Td
+(   Network: 4 x 25GbE SFP28 + 4 x 10GbE | iDRAC9: 10.10.10.11) Tj
+0 -16 Td
+() Tj
+0 -16 Td
+(2. ESXI-PROD-02 \(SYS-ESXI-02\) - Dell PowerEdge R750) Tj
+0 -16 Td
+(   CPU: 2 x Intel Xeon Gold 6430 \(64 Cores / 128 Threads\)) Tj
+0 -16 Td
+(   RAM: 512 GB DDR5 \(16 x 32 GB\) | iDRAC9: 10.10.10.12) Tj
+0 -16 Td
+() Tj
+0 -16 Td
+(3. ESXI-PROD-03 \(SYS-ESXI-03\) - HPE ProLiant DL380 Gen11) Tj
+0 -16 Td
+(   CPU: 2 x Intel Xeon Gold 6442Y \(48 Cores / 96 Threads\)) Tj
+0 -16 Td
+(   RAM: 384 GB DDR5 \(12 x 32 GB\) | iLO 6: 10.10.10.13) Tj
+0 -16 Td
+() Tj
+0 -16 Td
+(Acceptance Status: Verified & Production Ready \(VMware vSphere 8.0 U3\)) Tj
+ET
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000311 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1426
+%%EOF

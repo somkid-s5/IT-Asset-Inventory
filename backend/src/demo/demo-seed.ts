@@ -19,6 +19,7 @@ import {
   VmSyncOutcome,
 } from '../generated/prisma/client';
 import type { PrismaService } from '../prisma/prisma.service';
+import { getDemoStaticFileMeta } from './demo-static-assets';
 
 export interface DemoSeedCounts {
   users: number;
@@ -32,6 +33,7 @@ export interface DemoSeedCounts {
   logicalDatabases: number;
   credentials: number;
   auditLogs: number;
+  attachments: number;
 }
 
 const uuid = () => crypto.randomUUID();
@@ -1179,6 +1181,117 @@ export async function resetAndSeedDemoDatabase(
   ]);
 
   await prisma.iPAllocationCredential.createMany({ data: ipCredLinks });
+
+  // 3c. Seed Asset Attachments (LINE-style Hardware Photo Albums + Downloadable PDFs & Text Configs)
+  const metaCache = new Map<string, { sizeBytes: number; contentSha256: string }>();
+  const getCachedMeta = (filename: string) => {
+    const cached = metaCache.get(filename);
+    if (cached) return cached;
+    const meta = getDemoStaticFileMeta('assets', filename);
+    metaCache.set(filename, meta);
+    return meta;
+  };
+
+  const makeAttachment = (
+    assetId: string,
+    displayFilename: string,
+    bundledFile: string,
+    mimeType: string,
+    createdByUserId: string,
+    createdAt: Date,
+  ): Prisma.AssetAttachmentCreateManyInput => {
+    const meta = getCachedMeta(bundledFile);
+    return {
+      id: uuid(),
+      assetId,
+      idempotencyKey: uuid(),
+      contentSha256: meta.contentSha256,
+      filename: displayFilename,
+      storedPath: `uploads/assets/${bundledFile}`,
+      mimeType,
+      sizeBytes: meta.sizeBytes,
+      createdByUserId,
+      createdAt,
+    };
+  };
+
+  const attachmentsData: Prisma.AssetAttachmentCreateManyInput[] = [
+    // ESXI-PROD-01
+    makeAttachment(assetIds.esxi01, '[Chassis & Rack] esxi-prod-01-front.jpg', 'rack-esxi-front.jpg', 'image/jpeg', adminId, daysAgo(5)),
+    makeAttachment(assetIds.esxi01, '[Rear & Cabling] esxi-prod-01-rear-psu-cabling.jpg', 'rack-rear-cabling.jpg', 'image/jpeg', adminId, daysAgo(5)),
+    makeAttachment(assetIds.esxi01, '[Architecture] dc1-dc2-topology.jpg', 'diagram-dc-topology.jpg', 'image/jpeg', adminId, daysAgo(4)),
+    makeAttachment(assetIds.esxi01, 'esxi-cluster-hardware-spec.pdf', 'esxi-cluster-hardware-spec.pdf', 'application/pdf', adminId, daysAgo(5)),
+    makeAttachment(assetIds.esxi01, 'rack-a04-elevation-power.pdf', 'rack-a04-elevation-power.pdf', 'application/pdf', adminId, daysAgo(4)),
+    // ESXI-PROD-02
+    makeAttachment(assetIds.esxi02, '[Chassis & Rack] esxi-prod-02-front.jpg', 'rack-esxi-front.jpg', 'image/jpeg', adminId, daysAgo(5)),
+    makeAttachment(assetIds.esxi02, '[Rear & Cabling] esxi-prod-02-rear-cabling.jpg', 'rack-rear-cabling.jpg', 'image/jpeg', adminId, daysAgo(5)),
+    makeAttachment(assetIds.esxi02, '[Architecture] dual-fabric-san-diagram.jpg', 'diagram-san-dataguard.jpg', 'image/jpeg', adminId, daysAgo(3)),
+    makeAttachment(assetIds.esxi02, 'esxi-cluster-hardware-spec.pdf', 'esxi-cluster-hardware-spec.pdf', 'application/pdf', adminId, daysAgo(5)),
+    // ESXI-PROD-03
+    makeAttachment(assetIds.esxi03, '[Chassis & Rack] esxi-prod-03-dl380-gen11.jpg', 'rack-esxi-front.jpg', 'image/jpeg', adminId, daysAgo(4)),
+    makeAttachment(assetIds.esxi03, '[Rear & Cabling] esxi-prod-03-rear-uplinks.jpg', 'rack-rear-cabling.jpg', 'image/jpeg', adminId, daysAgo(4)),
+    makeAttachment(assetIds.esxi03, 'esxi-cluster-hardware-spec.pdf', 'esxi-cluster-hardware-spec.pdf', 'application/pdf', adminId, daysAgo(4)),
+    // ESXI-DR-01
+    makeAttachment(assetIds.esxiDr01, '[Chassis & Rack] esxi-dr-01-rack-b02.jpg', 'rack-esxi-front.jpg', 'image/jpeg', adminId, daysAgo(4)),
+    makeAttachment(assetIds.esxiDr01, '[Architecture] dc1-to-dc2-dr-topology.jpg', 'diagram-dc-topology.jpg', 'image/jpeg', adminId, daysAgo(3)),
+    makeAttachment(assetIds.esxiDr01, 'rack-a04-elevation-power.pdf', 'rack-a04-elevation-power.pdf', 'application/pdf', adminId, daysAgo(3)),
+    // SPARC-CORE-01
+    makeAttachment(assetIds.sparc01, '[Chassis & Rack] sparc-t8-1-front.jpg', 'sparc-unix-server.jpg', 'image/jpeg', dbaId, daysAgo(4)),
+    makeAttachment(assetIds.sparc01, '[Rear & Cabling] sparc-t8-1-fiber-uplinks.jpg', 'rack-rear-cabling.jpg', 'image/jpeg', dbaId, daysAgo(4)),
+    makeAttachment(assetIds.sparc01, '[Architecture] sparc-san-dataguard.jpg', 'diagram-san-dataguard.jpg', 'image/jpeg', dbaId, daysAgo(2)),
+    makeAttachment(assetIds.sparc01, 'sparc-zfs-pool-status.txt', 'sparc-zfs-pool-status.txt', 'text/plain', dbaId, daysAgo(1)),
+    // NBU-MEDIA-01
+    makeAttachment(assetIds.bak01, '[Chassis & Rack] nbu-5250-drive-bays.jpg', 'backup-appliance-rack.jpg', 'image/jpeg', adminId, daysAgo(4)),
+    makeAttachment(assetIds.bak01, '[Rear & Cabling] nbu-5250-rear-fc-25gbe.jpg', 'rack-rear-cabling.jpg', 'image/jpeg', adminId, daysAgo(4)),
+    makeAttachment(assetIds.bak01, 'nbu-backup-sla-policy.pdf', 'nbu-backup-sla-policy.pdf', 'application/pdf', adminId, daysAgo(3)),
+    // BARE-UAT-01
+    makeAttachment(assetIds.uatBare01, '[Chassis & Rack] bare-uat-01-dl360.jpg', 'rack-esxi-front.jpg', 'image/jpeg', adminId, daysAgo(2)),
+    makeAttachment(assetIds.uatBare01, '[Rear & Cabling] bare-uat-01-cabling.jpg', 'rack-rear-cabling.jpg', 'image/jpeg', adminId, daysAgo(2)),
+    // WIN-LEGACY-01
+    makeAttachment(assetIds.legacyWin01, '[Chassis & Rack] win-legacy-01-x3650.jpg', 'rack-esxi-front.jpg', 'image/jpeg', socAnalystId, daysAgo(2)),
+    makeAttachment(assetIds.legacyWin01, '[Architecture] p2v-migration-workflow.jpg', 'diagram-p2v-migration.jpg', 'image/jpeg', adminId, daysAgo(1)),
+    // SAN-PURE-01
+    makeAttachment(assetIds.san01, '[Chassis & Rack] pure-flasharray-x50-front.jpg', 'san-storage-array.jpg', 'image/jpeg', adminId, daysAgo(5)),
+    makeAttachment(assetIds.san01, '[Rear & Cabling] pure-ct0-ct1-cabling.jpg', 'rack-rear-cabling.jpg', 'image/jpeg', adminId, daysAgo(5)),
+    makeAttachment(assetIds.san01, '[Architecture] dual-fabric-fc-topology.jpg', 'diagram-san-dataguard.jpg', 'image/jpeg', adminId, daysAgo(3)),
+    makeAttachment(assetIds.san01, 'pure-san-warranty-support.pdf', 'pure-san-warranty-support.pdf', 'application/pdf', adminId, daysAgo(5)),
+    makeAttachment(assetIds.san01, 'san-fc-zoning-table.txt', 'san-fc-zoning-table.txt', 'text/plain', adminId, daysAgo(2)),
+    // SAN-PURE-DR01
+    makeAttachment(assetIds.san02, '[Chassis & Rack] pure-x20-dr-front.jpg', 'san-storage-array.jpg', 'image/jpeg', adminId, daysAgo(4)),
+    makeAttachment(assetIds.san02, '[Architecture] dc1-dc2-async-replication.jpg', 'diagram-dc-topology.jpg', 'image/jpeg', adminId, daysAgo(3)),
+    makeAttachment(assetIds.san02, 'pure-san-warranty-support.pdf', 'pure-san-warranty-support.pdf', 'application/pdf', adminId, daysAgo(4)),
+    // NAS-SYNOLOGY-01
+    makeAttachment(assetIds.nas01, '[Chassis & Rack] synology-rs3621xs-front.jpg', 'backup-appliance-rack.jpg', 'image/jpeg', adminId, daysAgo(2)),
+    // SW-CORE-01
+    makeAttachment(assetIds.sw01, '[Chassis & Rack] cisco-c9500-core-01.jpg', 'network-core-rack.jpg', 'image/jpeg', netLeadId, daysAgo(5)),
+    makeAttachment(assetIds.sw01, '[Rear & Cabling] core-rack-fiber-trunk.jpg', 'rack-rear-cabling.jpg', 'image/jpeg', netLeadId, daysAgo(5)),
+    makeAttachment(assetIds.sw01, '[Architecture] ad-siem-core-network.jpg', 'diagram-ad-siem-security.jpg', 'image/jpeg', netLeadId, daysAgo(3)),
+    makeAttachment(assetIds.sw01, 'sw-core-01-running-config.txt', 'sw-core-01-running-config.txt', 'text/plain', netLeadId, daysAgo(2)),
+    // SW-CORE-02
+    makeAttachment(assetIds.sw02, '[Chassis & Rack] cisco-c9500-core-02.jpg', 'network-core-rack.jpg', 'image/jpeg', netLeadId, daysAgo(5)),
+    makeAttachment(assetIds.sw02, 'sw-core-01-running-config.txt', 'sw-core-01-running-config.txt', 'text/plain', netLeadId, daysAgo(2)),
+    // SAN-FC-SW-A
+    makeAttachment(assetIds.swFc01, '[Chassis & Rack] brocade-fc-switch-fabric-a.jpg', 'san-storage-array.jpg', 'image/jpeg', adminId, daysAgo(4)),
+    makeAttachment(assetIds.swFc01, '[Architecture] dual-fabric-san-zoning.jpg', 'diagram-san-dataguard.jpg', 'image/jpeg', adminId, daysAgo(3)),
+    makeAttachment(assetIds.swFc01, 'san-fc-zoning-table.txt', 'san-fc-zoning-table.txt', 'text/plain', adminId, daysAgo(2)),
+    // FW-FORTIGATE-01
+    makeAttachment(assetIds.fw01, '[Chassis & Rack] fortigate-600f-ha-pair.jpg', 'network-core-rack.jpg', 'image/jpeg', socAnalystId, daysAgo(4)),
+    makeAttachment(assetIds.fw01, '[Architecture] security-siem-topology.jpg', 'diagram-ad-siem-security.jpg', 'image/jpeg', socAnalystId, daysAgo(3)),
+    makeAttachment(assetIds.fw01, 'fw-fortigate-ha-baseline.txt', 'fw-fortigate-ha-baseline.txt', 'text/plain', socAnalystId, daysAgo(1)),
+    // LB-F5-PROD-01
+    makeAttachment(assetIds.lb01, '[Chassis & Rack] f5-bigip-i5800-front.jpg', 'network-core-rack.jpg', 'image/jpeg', netLeadId, daysAgo(4)),
+    makeAttachment(assetIds.lb01, '[Architecture] dc1-dc2-vip-architecture.jpg', 'diagram-dc-topology.jpg', 'image/jpeg', netLeadId, daysAgo(2)),
+    // RTR-WAN-DR01
+    makeAttachment(assetIds.rtrDr01, '[Chassis & Rack] cisco-c8300-dr-wan.jpg', 'network-core-rack.jpg', 'image/jpeg', netLeadId, daysAgo(3)),
+    makeAttachment(assetIds.rtrDr01, '[Architecture] dc1-to-dc2-wan-link.jpg', 'diagram-dc-topology.jpg', 'image/jpeg', netLeadId, daysAgo(2)),
+    // Service Processors (SP)
+    makeAttachment(assetIds.sp01, '[Chassis & Rack] idrac9-esxi-01-rear-port.jpg', 'rack-rear-cabling.jpg', 'image/jpeg', adminId, daysAgo(4)),
+    makeAttachment(assetIds.sp02, '[Chassis & Rack] idrac9-esxi-02-rear-port.jpg', 'rack-rear-cabling.jpg', 'image/jpeg', adminId, daysAgo(4)),
+    makeAttachment(assetIds.sp03, '[Chassis & Rack] ilo6-esxi-03-rear-port.jpg', 'rack-rear-cabling.jpg', 'image/jpeg', adminId, daysAgo(4)),
+    makeAttachment(assetIds.sp04, '[Chassis & Rack] ilom-sparc-01-chassis.jpg', 'sparc-unix-server.jpg', 'image/jpeg', dbaId, daysAgo(4)),
+  ];
+
+  await prisma.assetAttachment.createMany({ data: attachmentsData });
 
   // 4. Seed 3 vCenter Sources, 17 Managed VMs, 6 Pending Discoveries, and Guest Accounts
   const vcProdId = uuid();
@@ -2804,13 +2917,14 @@ export async function resetAndSeedDemoDatabase(
     }),
   ]);
 
-  // 7. Seed 5 Knowledge Categories (using exact icons supported by UI) + 9 Markdown Runbooks + Cross-Links
+  // 7. Seed 6 Knowledge Categories (all 6 UI icons) + 14 Image-Illustrated Docs + 100% Cross-Links
   const catIds = {
     runbooks: uuid(),
     sop: uuid(),
     infra: uuid(),
     troubleshoot: uuid(),
     compliance: uuid(),
+    releases: uuid(),
   };
 
   await prisma.knowledgeCategory.createMany({
@@ -2820,6 +2934,7 @@ export async function resetAndSeedDemoDatabase(
       { id: catIds.infra, name: 'Infrastructure & Architecture', icon: 'cloud' },
       { id: catIds.troubleshoot, name: 'Troubleshooting Guides', icon: 'wrench' },
       { id: catIds.compliance, name: 'Compliance & Change Records', icon: 'verified' },
+      { id: catIds.releases, name: 'Release Notes & Updates', icon: 'newspaper' },
     ],
   });
 
@@ -2833,6 +2948,11 @@ export async function resetAndSeedDemoDatabase(
     solarisZfs: uuid(),
     coreSwitchVlan: uuid(),
     isoAudit: uuid(),
+    dcArchitecture: uuid(),
+    netbackupSla: uuid(),
+    fortigateSiem: uuid(),
+    vsphereUpgrade: uuid(),
+    mssqlErpOps: uuid(),
   };
 
   await prisma.knowledgeDocument.createMany({
@@ -2847,7 +2967,9 @@ export async function resetAndSeedDemoDatabase(
         content: [
           '# SAN Fibre Channel Path Recovery Checklist',
           '',
-          'Use this runbook when Checkmk or vCenter reports **Lost Storage Connectivity** or degraded FC paths between ESXi hosts and `SAN-PURE-01`.',
+          'Use this runbook when Checkmk or vCenter reports **Lost Storage Connectivity** or degraded FC paths between ESXi hosts (`ESXI-PROD-01/02/03`) and `SAN-PURE-01`.',
+          '',
+          '![Dual-Fabric 32Gb Fibre Channel SAN & Oracle Data Guard Topology](/api/knowledge-base/images/diagram-san-dataguard.jpg)',
           '',
           '## 1. Verify Fabric & HBA Link State',
           '1. SSH into `ESXI-PROD-01` / `ESXI-PROD-02` and list storage adapters:',
@@ -2857,37 +2979,45 @@ export async function resetAndSeedDemoDatabase(
           '```',
           '2. Confirm both `vmhba1` (Fabric A) and `vmhba2` (Fabric B) show `link-up`.',
           '',
+          '![Pure Storage FlashArray//X50 & Brocade FC Switch Rack](/api/knowledge-base/images/san-storage-array.jpg)',
+          '',
           '## 2. Inspect SAN-FC-SW-A & Pure Storage Ports',
-          '- Log into `SAN-FC-SW-A` (`10.10.5.50`) and run `switchshow` to verify port `Online` and `F-Port` state.',
+          '- Log into `SAN-FC-SW-A` (`10.10.5.50`) and run `switchshow` + `cfgshow` to verify port `Online` and `F-Port` state.',
           '- Verify `SAN-PURE-01` (`10.10.5.10`) `CT0` and `CT1` FC target ports.',
           '',
-          '## 3. Rescan & Validate',
+          '## 3. Rescan & Verification Checklist',
           '```bash',
           'esxcli storage core adapter rescan --all',
           '```',
-          '> Confirm all datastores recover to **4 Active Paths (I/O)** before closing the incident.',
+          '- [ ] All datastores recover to **4 Active Paths (I/O)**',
+          '- [ ] Zero I/O latency spikes in vCenter Performance Charts',
         ].join('\n'),
       },
       {
         id: docIds.oraRman,
-        title: 'Oracle 19c RMAN Morning Verification SOP',
+        title: 'Oracle 19c RMAN & Data Guard Morning Verification SOP',
         categoryId: catIds.sop,
         authorId: dbaId,
         viewCount: 189,
         updatedAt: hoursAgo(4),
         content: [
-          '# Oracle 19c RMAN Morning Verification',
+          '# Oracle 19c RMAN & Data Guard Morning Verification',
           '',
-          'Daily 08:00 check for `ORA19C-CORE` (`10.20.2.30`) and `ORA19C-TREASURY-SPARC` (`10.20.2.40`).',
+          'Daily 08:00 verification for `ORA19C-CORE` (`10.20.2.30`), `ORA19C-CORE-STBY` (`10.30.2.30`), and `ORA19C-TREASURY-SPARC` (`10.20.2.40`).',
           '',
-          '## Checklist',
-          '- [ ] Verify listener status: `lsnrctl status`',
-          '- [ ] Check Data Guard apply lag on `ORA19C-CORE-STBY` (< 5 seconds):',
+          '![Oracle 19c Primary & Active Data Guard Replication](/api/knowledge-base/images/diagram-san-dataguard.jpg)',
+          '',
+          '## Verification Commands',
           '```sql',
+          'SELECT name, open_mode, database_role FROM v$database;',
           'SELECT name, value, time_computed FROM v$dataguard_stats WHERE name LIKE \'%lag%\';',
           '```',
-          '- [ ] Verify NetBackup RMAN archivelog & incremental job status (`Status 0` in `NBU-MEDIA-01`).',
-          '- [ ] Check FRA disk usage (`< 75%`).',
+          '',
+          '## Daily Checklist',
+          '- [ ] Verify listener status (`lsnrctl status`) on `VM-DB-ORA01` and `SPARC-CORE-01`',
+          '- [ ] Confirm Data Guard apply lag `< 5 seconds` on `ORA19C-CORE-STBY`',
+          '- [ ] Verify NetBackup RMAN archivelog & incremental job status (`Status 0` on `NBU-MEDIA-01`)',
+          '- [ ] Confirm Fast Recovery Area (FRA) disk utilization `< 75%`',
         ].join('\n'),
       },
       {
@@ -2900,6 +3030,10 @@ export async function resetAndSeedDemoDatabase(
         content: [
           '# Daily 07:30 Infrastructure Morning Health Round',
           '',
+          'Standardized morning inspection across Bangkok DC1 and Nonthaburi DC2 production infrastructure.',
+          '',
+          '![Bangkok DC1 Compute Rack (ESXI-PROD-01 / 02 / 03)](/api/knowledge-base/images/rack-esxi-front.jpg)',
+          '',
           '| Domain | Target | Expected Healthy State |',
           '| :--- | :--- | :--- |',
           '| Compute | `vcenter-prod.demo.local` | All ESXi hosts connected, 0 HA/DRS alarms |',
@@ -2907,6 +3041,10 @@ export async function resetAndSeedDemoDatabase(
           '| Backup | `NBU-MEDIA-01` | All overnight policies Exit Code 0 |',
           '| Monitoring | `VM-MON-CMK01` | 0 unhandled CRITICAL alerts |',
           '| Security | `FW-FORTIGATE-01` & `VM-SIEM-01` | HA Sync green, IPSec DR tunnel Up |',
+          '',
+          '## Out-of-Band & Power Check',
+          '- [ ] Confirm `IDRAC-ESXI-01`, `IDRAC-ESXI-02`, `ILO-ESXI-03`, and `ILOM-SPARC-01` report 0 hardware faults',
+          '- [ ] Verify dual PSU feeds on Rack A04 & A05',
         ].join('\n'),
       },
       {
@@ -2919,16 +3057,21 @@ export async function resetAndSeedDemoDatabase(
         content: [
           '# Active Directory Domain Join & Trust Troubleshooting',
           '',
-          'Standard diagnostics for the 3,000+ endpoint enterprise domain managed by `VM-AD-DC01` and `VM-AD-DC02`.',
+          'Diagnostics and remediation guide for the 3,000+ endpoint enterprise domain served by `VM-AD-DC01` and `VM-AD-DC02`.',
           '',
-          '## Common Commands',
+          '![Enterprise Identity, Core Network & SIEM Telemetry Architecture](/api/knowledge-base/images/diagram-ad-siem-security.jpg)',
+          '',
+          '## Replication & DNS Diagnostics',
           '```powershell',
           'dcdiag /v /c /d /e',
           'repadmin /replsummary',
           'nltest /sc_verify:smart.demo.local',
           '```',
-          '- Verify DNS SRV records point to `10.20.1.10` and `10.20.1.11`.',
-          '- Confirm NTP time skew is under 5 minutes before Kerberos ticket issuance.',
+          '',
+          '## Checklist',
+          '- [ ] Verify client primary DNS points to `10.20.1.10` and `10.20.1.11`',
+          '- [ ] Confirm NTP time skew is under 5 minutes before Kerberos authentication',
+          '- [ ] Check Wazuh SIEM (`VM-SIEM-01`) for Event ID 4625/4740 lockout spikes',
         ].join('\n'),
       },
       {
@@ -2941,12 +3084,15 @@ export async function resetAndSeedDemoDatabase(
         content: [
           '# Legacy Server P2V Migration Guide',
           '',
-          'Reference procedure used to stage `WIN-LEGACY-01` (`SYS-LEG-01`) onto VMware vSphere.',
+          'Reference workflow used to migrate legacy physical workloads such as `WIN-LEGACY-01` (`SYS-LEG-01`) onto VMware vSphere `Cluster-PROD-01`.',
           '',
-          '1. Run `Disk2vhd` with **Use Vhdx** and **Use Volume Shadow Copy** enabled during low-traffic window.',
-          '2. Convert `.vhdx` to ESXi-compatible `.vmdk` (Thin Provisioned) via **StarWind V2V Converter**.',
-          '3. Attach VMDK to isolated UAT portgroup first, verify OS boot, NIC driver, and application service startup.',
-          '4. Schedule final cutover and power down physical hardware.',
+          '![4-Stage Legacy Server P2V Migration Workflow](/api/knowledge-base/images/diagram-p2v-migration.jpg)',
+          '',
+          '## Execution Steps',
+          '1. Run **Disk2vhd** with `Use Vhdx` and `Use Volume Shadow Copy` enabled during a quiet maintenance window.',
+          '2. Convert `.vhdx` to ESXi-compatible `.vmdk` (Thin Provisioned) using **StarWind V2V Converter**.',
+          '3. Attach VMDK to an isolated UAT portgroup (`VLAN-220-UAT`) on `ESXI-PROD-03`, install VMware Tools, and validate OS boot + IIS/application services.',
+          '4. Perform final delta sync and cut over production IP.',
         ].join('\n'),
       },
       {
@@ -2959,14 +3105,20 @@ export async function resetAndSeedDemoDatabase(
         content: [
           '# DC1 -> DC2 Disaster Recovery Failover Runbook',
           '',
+          '![Bangkok DC1 Production to Nonthaburi DC2 DR Architecture](/api/knowledge-base/images/diagram-dc-topology.jpg)',
+          '',
           '## Recovery Objectives',
-          '- **RPO:** <= 15 minutes (`SAN-PURE-01` -> `SAN-PURE-DR01`) / < 5s (Oracle Data Guard)',
-          '- **RTO:** <= 60 minutes for Tier-1 `Core Banking Portal` and `Treasury Registry`',
+          '- **RPO:** <= 15 minutes (`SAN-PURE-01` -> `SAN-PURE-DR01`) / < 5s (Oracle Active Data Guard)',
+          '- **RTO:** <= 60 minutes for Tier-1 `Core Banking Portal` and `Treasury & Settlement Registry`',
           '',
           '## Execution Steps',
-          '1. Verify `RTR-WAN-DR01` and VPN/MPLS reachability.',
-          '2. Promote `ORA19C-CORE-STBY` on `VM-DB-ORA02-DR` via `DGMGRL> SWITCHOVER TO corepdb_dr;`.',
-          '3. Update F5 BIG-IP / DNS VIPs to point to DR compute pool on `ESXI-DR-01`.',
+          '```sql',
+          '-- On Nonthaburi DC2 Standby (VM-DB-ORA02-DR)',
+          'DGMGRL> VALIDATE DATABASE corepdb_dr;',
+          'DGMGRL> SWITCHOVER TO corepdb_dr;',
+          '```',
+          '- [ ] Verify `RTR-WAN-DR01` (`10.30.9.1`) BGP & IPSec tunnel health',
+          '- [ ] Promote DR VMware workloads on `ESXI-DR-01` and update F5 / DNS VIPs',
         ].join('\n'),
       },
       {
@@ -2979,14 +3131,19 @@ export async function resetAndSeedDemoDatabase(
         content: [
           '# Solaris 11.4 ZFS Degraded Pool Recovery',
           '',
-          'Procedure for `SPARC-CORE-01` (`SYS-SPARC-01`):',
+          'Hardware and storage recovery procedure for `SPARC-CORE-01` (`SYS-SPARC-01`) hosting `ORA19C-TREASURY-SPARC`.',
+          '',
+          '![Oracle SPARC T8-1 Enterprise Unix Server in Rack A06](/api/knowledge-base/images/sparc-unix-server.jpg)',
+          '',
+          '## Diagnostic & Recovery Commands',
           '```bash',
           'zpool status -xv',
           'fmadm faulty',
           'zpool clear oradata',
           'zpool scrub oradata',
           '```',
-          'Always verify `ILOM-SPARC-01` (`10.10.10.31`) hardware fault LEDs before replacing SAS/FC hardware.',
+          '- [ ] Verify `ILOM-SPARC-01` (`10.10.10.31`) fault LEDs before replacing SAS/FC hardware',
+          '- [ ] Confirm `oradata` mirror returns to `ONLINE` with `0 known data errors`',
         ].join('\n'),
       },
       {
@@ -2999,13 +3156,17 @@ export async function resetAndSeedDemoDatabase(
         content: [
           '# Core Switch VLAN & Segmentation Map',
           '',
+          'Network segmentation across `SW-CORE-01`, `SW-CORE-02`, `FW-FORTIGATE-01`, and `LB-F5-PROD-01`.',
+          '',
+          '![Bangkok DC1 Core Network, Firewall & F5 BIG-IP Cabinet](/api/knowledge-base/images/network-core-rack.jpg)',
+          '',
           '| VLAN | Subnet | Purpose |',
           '| :--- | :--- | :--- |',
-          '| VLAN 110 | `10.20.1.0/26` | IAM / Active Directory |',
-          '| VLAN 120 | `10.20.1.0/24` | Application & F5 VIP Tier |',
-          '| VLAN 130 | `10.20.2.0/24` | Database Tier (Oracle / PG / MSSQL) |',
-          '| VLAN 140 | `10.20.4.0/24` | Monitoring & SIEM |',
-          '| VLAN 220 | `10.20.8.0/24` | UAT & Test Sandbox |',
+          '| VLAN 110 | `10.20.1.0/26` | IAM / Active Directory (`VM-AD-DC01/02`) |',
+          '| VLAN 120 | `10.20.1.0/24` | Application & F5 VIP Tier (`10.20.1.100`) |',
+          '| VLAN 130 | `10.20.2.0/24` | Database Tier (Oracle / PostgreSQL / MSSQL) |',
+          '| VLAN 140 | `10.20.4.0/24` | Monitoring (`Checkmk`) & `Wazuh SIEM` |',
+          '| VLAN 220 | `10.20.8.0/24` | UAT & Test Sandbox (`BARE-UAT-01`, `VM-UAT-CORE01`) |',
         ].join('\n'),
       },
       {
@@ -3018,78 +3179,235 @@ export async function resetAndSeedDemoDatabase(
         content: [
           '# Quarterly Privileged Access & Credential Rotation Policy',
           '',
+          '![Enterprise Security & Privileged Access Audit Flow](/api/knowledge-base/images/diagram-ad-siem-security.jpg)',
+          '',
+          '## Policy Controls',
           '- All `IPMI / iDRAC / iLO / ILOM` and `Database INSTANCE` credentials must be rotated every **90 days**.',
-          '- Every `VIEW_PASSWORD` and `COPY_PASSWORD` event is logged in **Audit Logs** with actor, target ID, and timestamp.',
+          '- Every `VIEW_PASSWORD` and `COPY_PASSWORD` event is recorded in **Audit Logs** with actor, target ID, and source IP.',
           '- Export quarterly inventory & audit snapshots via **Export Center** for compliance sign-off.',
+        ].join('\n'),
+      },
+      {
+        id: docIds.dcArchitecture,
+        title: 'Bangkok DC1 & Nonthaburi DC2 Enterprise Reference Architecture',
+        categoryId: catIds.infra,
+        authorId: adminId,
+        viewCount: 274,
+        updatedAt: hoursAgo(3),
+        content: [
+          '# Enterprise Data Center Reference Architecture',
+          '',
+          'End-to-end physical and virtual infrastructure layout connecting compute, storage, network, and DR sites.',
+          '',
+          '![Bangkok DC1 & Nonthaburi DC2 Reference Architecture](/api/knowledge-base/images/diagram-dc-topology.jpg)',
+          '',
+          '## Rear Rack Cabling & Redundancy Standard',
+          '![Structured Cat6A, OM4 Fiber & Dual-PSU Rack Cabling](/api/knowledge-base/images/rack-rear-cabling.jpg)',
+          '',
+          '- **Power:** Dual A+B PDU feeds with N+1 PSU redundancy on every Rack A04/A05/A06 chassis',
+          '- **Storage:** Dual-fabric 32Gb FC to `SAN-PURE-01` with 15-min async replication to `SAN-PURE-DR01`',
+        ].join('\n'),
+      },
+      {
+        id: docIds.netbackupSla,
+        title: 'Veritas NetBackup 5250 Backup & Restore SOP',
+        categoryId: catIds.sop,
+        authorId: adminId,
+        viewCount: 153,
+        updatedAt: hoursAgo(6),
+        content: [
+          '# Veritas NetBackup 5250 Backup & Restore SOP',
+          '',
+          'Operational guide for `NBU-MEDIA-01` (`SYS-BAK-01`) protecting VMware vSphere VMs, Oracle RMAN, and SQL Server.',
+          '',
+          '![Veritas NetBackup 5250 4U Deduplication Appliance](/api/knowledge-base/images/backup-appliance-rack.jpg)',
+          '',
+          '## Daily Verification Commands',
+          '```bash',
+          'nbdevquery -listdv -stype PureDisk',
+          'bpdbjobs -report -most_columns | head -n 30',
+          '```',
+          '- [ ] Confirm MSDP pool capacity `< 80%` and deduplication ratio `>= 10x`',
+          '- [ ] Verify monthly VM restore drill to `Cluster-UAT` (`NAS-SYNOLOGY-01` staging)',
+        ].join('\n'),
+      },
+      {
+        id: docIds.fortigateSiem,
+        title: 'FortiGate 600F HA Failover & Wazuh SIEM Incident Triage',
+        categoryId: catIds.runbooks,
+        authorId: socAnalystId,
+        viewCount: 131,
+        updatedAt: hoursAgo(8),
+        content: [
+          '# FortiGate 600F HA Failover & Wazuh SIEM Incident Triage',
+          '',
+          'SOC incident response playbook for `FW-FORTIGATE-01` (`10.10.9.10`) and `VM-SIEM-01` (`10.20.4.60`).',
+          '',
+          '![FortiGate NGFW, Core Switching & Wazuh SIEM Integration](/api/knowledge-base/images/diagram-ad-siem-security.jpg)',
+          '',
+          '## HA & Tunnel Health Commands',
+          '```bash',
+          'get system ha status',
+          'get vpn ipsec tunnel summary',
+          'diagnose sys session stat',
+          '```',
+          '- [ ] Verify HA checksum `in-sync` across primary and secondary FortiGate units',
+          '- [ ] Correlate perimeter blocks with `VM-SIEM-01` Wazuh alerts before whitelisting',
+        ].join('\n'),
+      },
+      {
+        id: docIds.mssqlErpOps,
+        title: 'SQL Server 2022 ERP Maintenance & Mirroring Runbook',
+        categoryId: catIds.compliance,
+        authorId: dbaId,
+        viewCount: 87,
+        updatedAt: daysAgo(2),
+        content: [
+          '# SQL Server 2022 ERP Maintenance & Change Control',
+          '',
+          'Change control and backup verification for `MSSQL22-ERP` (`VM-DB-MSSQL01`) and `VM-ERP-APP01`.',
+          '',
+          '![Bangkok DC1 Compute & Database Virtualization Cluster](/api/knowledge-base/images/rack-esxi-front.jpg)',
+          '',
+          '## Pre-Maintenance Checklist',
+          '```sql',
+          'SELECT name, state_desc, recovery_model_desc FROM sys.databases;',
+          '```',
+          '- [ ] Confirm T-Log backup chain intact for `ERP_FINANCE` and `HR_PAYROLL`',
+          '- [ ] Capture VMware snapshot on `VM-ERP-APP01` prior to IIS deployment',
+        ].join('\n'),
+      },
+      {
+        id: docIds.vsphereUpgrade,
+        title: 'Q4 2026 Infrastructure Release Notes: vSphere 8.0 U3 & Purity 6.6.4',
+        categoryId: catIds.releases,
+        authorId: adminId,
+        viewCount: 196,
+        updatedAt: hoursAgo(5),
+        content: [
+          '# Q4 2026 Infrastructure Release Notes',
+          '',
+          'Summary of recent production platform upgrades across `Bangkok DC1` and `Nonthaburi DC2`.',
+          '',
+          '![Production Rack A04 After vSphere 8.0 U3 Upgrade](/api/knowledge-base/images/rack-esxi-front.jpg)',
+          '',
+          '## Completed Changes',
+          '- **VMware ESXi 8.0 U3:** Upgraded `ESXI-PROD-01` and `ESXI-PROD-02` with zero VM downtime via vMotion.',
+          '- **Pure Storage Purity//FA 6.6.4:** Non-disruptive controller upgrade completed on `SAN-PURE-01` and `SAN-PURE-DR01`.',
+          '- **PostgreSQL 17.2:** Upgraded `PG17-INVENTORY` (`VM-DB-PG01`) and verified `PG16-UAT-CORE` migration dry-run.',
         ].join('\n'),
       },
     ],
   });
 
+  // 100% Canonical Document Cross-Links across ALL active Assets, VMs, Databases, and Applications
   await Promise.all([
     prisma.knowledgeDocumentAsset.createMany({
       data: [
         { documentId: docIds.sanFc, assetId: assetIds.esxi01 },
+        { documentId: docIds.morningCheck, assetId: assetIds.esxi01 },
+        { documentId: docIds.vsphereUpgrade, assetId: assetIds.esxi01 },
         { documentId: docIds.sanFc, assetId: assetIds.esxi02 },
-        { documentId: docIds.sanFc, assetId: assetIds.san01 },
-        { documentId: docIds.sanFc, assetId: assetIds.swFc01 },
-        { documentId: docIds.morningCheck, assetId: assetIds.bak01 },
-        { documentId: docIds.morningCheck, assetId: assetIds.fw01 },
-        { documentId: docIds.p2vMigration, assetId: assetIds.legacyWin01 },
+        { documentId: docIds.vsphereUpgrade, assetId: assetIds.esxi02 },
+        { documentId: docIds.dcArchitecture, assetId: assetIds.esxi03 },
+        { documentId: docIds.morningCheck, assetId: assetIds.esxi03 },
         { documentId: docIds.drFailover, assetId: assetIds.esxiDr01 },
-        { documentId: docIds.drFailover, assetId: assetIds.san02 },
-        { documentId: docIds.drFailover, assetId: assetIds.rtrDr01 },
+        { documentId: docIds.dcArchitecture, assetId: assetIds.esxiDr01 },
         { documentId: docIds.solarisZfs, assetId: assetIds.sparc01 },
-        { documentId: docIds.solarisZfs, assetId: assetIds.sp04 },
+        { documentId: docIds.oraRman, assetId: assetIds.sparc01 },
+        { documentId: docIds.netbackupSla, assetId: assetIds.bak01 },
+        { documentId: docIds.morningCheck, assetId: assetIds.bak01 },
+        { documentId: docIds.dcArchitecture, assetId: assetIds.uatBare01 },
+        { documentId: docIds.p2vMigration, assetId: assetIds.legacyWin01 },
+        { documentId: docIds.dcArchitecture, assetId: assetIds.stagingTmp01 },
+        { documentId: docIds.isoAudit, assetId: assetIds.decom01 },
+        { documentId: docIds.sanFc, assetId: assetIds.san01 },
+        { documentId: docIds.vsphereUpgrade, assetId: assetIds.san01 },
+        { documentId: docIds.drFailover, assetId: assetIds.san02 },
+        { documentId: docIds.vsphereUpgrade, assetId: assetIds.san02 },
+        { documentId: docIds.netbackupSla, assetId: assetIds.nas01 },
         { documentId: docIds.coreSwitchVlan, assetId: assetIds.sw01 },
         { documentId: docIds.coreSwitchVlan, assetId: assetIds.sw02 },
+        { documentId: docIds.sanFc, assetId: assetIds.swFc01 },
+        { documentId: docIds.fortigateSiem, assetId: assetIds.fw01 },
+        { documentId: docIds.morningCheck, assetId: assetIds.fw01 },
         { documentId: docIds.coreSwitchVlan, assetId: assetIds.lb01 },
+        { documentId: docIds.drFailover, assetId: assetIds.rtrDr01 },
         { documentId: docIds.isoAudit, assetId: assetIds.sp01 },
+        { documentId: docIds.isoAudit, assetId: assetIds.sp02 },
+        { documentId: docIds.isoAudit, assetId: assetIds.sp03 },
+        { documentId: docIds.solarisZfs, assetId: assetIds.sp04 },
       ],
     }),
     prisma.knowledgeDocumentVm.createMany({
       data: [
+        { documentId: docIds.coreSwitchVlan, vmId: vmIds.web01 },
+        { documentId: docIds.dcArchitecture, vmId: vmIds.web01 },
+        { documentId: docIds.coreSwitchVlan, vmId: vmIds.web02 },
+        { documentId: docIds.dcArchitecture, vmId: vmIds.api01 },
+        { documentId: docIds.dcArchitecture, vmId: vmIds.api02 },
         { documentId: docIds.oraRman, vmId: vmIds.dbOra01 },
+        { documentId: docIds.sanFc, vmId: vmIds.dbOra01 },
         { documentId: docIds.oraRman, vmId: vmIds.dbOraDr02 },
-        { documentId: docIds.morningCheck, vmId: vmIds.monCmk01 },
-        { documentId: docIds.morningCheck, vmId: vmIds.siem01 },
+        { documentId: docIds.drFailover, vmId: vmIds.dbOraDr02 },
+        { documentId: docIds.vsphereUpgrade, vmId: vmIds.dbPg01 },
+        { documentId: docIds.mssqlErpOps, vmId: vmIds.dbMssql01 },
         { documentId: docIds.adGpo, vmId: vmIds.adDc01 },
         { documentId: docIds.adGpo, vmId: vmIds.adDc02 },
-        { documentId: docIds.drFailover, vmId: vmIds.dbOraDr02 },
-        { documentId: docIds.coreSwitchVlan, vmId: vmIds.web01 },
+        { documentId: docIds.morningCheck, vmId: vmIds.monCmk01 },
+        { documentId: docIds.mssqlErpOps, vmId: vmIds.erpApp01 },
+        { documentId: docIds.fortigateSiem, vmId: vmIds.siem01 },
+        { documentId: docIds.morningCheck, vmId: vmIds.siem01 },
+        { documentId: docIds.vsphereUpgrade, vmId: vmIds.uatCore01 },
+        { documentId: docIds.p2vMigration, vmId: vmIds.testSandbox01 },
+        { documentId: docIds.isoAudit, vmId: vmIds.deletedRpt01 },
       ],
     }),
     prisma.knowledgeDocumentDatabase.createMany({
       data: [
         { documentId: docIds.oraRman, databaseId: dbIds.oraCore },
+        { documentId: docIds.drFailover, databaseId: dbIds.oraCore },
         { documentId: docIds.oraRman, databaseId: dbIds.oraStandby },
-        { documentId: docIds.oraRman, databaseId: dbIds.oraSparc },
         { documentId: docIds.drFailover, databaseId: dbIds.oraStandby },
+        { documentId: docIds.oraRman, databaseId: dbIds.oraSparc },
+        { documentId: docIds.solarisZfs, databaseId: dbIds.oraSparc },
         { documentId: docIds.isoAudit, databaseId: dbIds.pgInventory },
+        { documentId: docIds.vsphereUpgrade, databaseId: dbIds.pgInventory },
+        { documentId: docIds.mssqlErpOps, databaseId: dbIds.mssqlErp },
         { documentId: docIds.isoAudit, databaseId: dbIds.mssqlErp },
+        { documentId: docIds.vsphereUpgrade, databaseId: dbIds.pgUat },
+        { documentId: docIds.isoAudit, databaseId: dbIds.mysqlLab },
       ],
     }),
     prisma.knowledgeDocumentApplication.createMany({
       data: [
+        { documentId: docIds.dcArchitecture, applicationId: appIds.banking },
         { documentId: docIds.sanFc, applicationId: appIds.banking },
         { documentId: docIds.drFailover, applicationId: appIds.banking },
         { documentId: docIds.drFailover, applicationId: appIds.treasury },
         { documentId: docIds.solarisZfs, applicationId: appIds.treasury },
-        { documentId: docIds.morningCheck, applicationId: appIds.monitoring },
-        { documentId: docIds.adGpo, applicationId: appIds.iamSiem },
+        { documentId: docIds.mssqlErpOps, applicationId: appIds.erp },
         { documentId: docIds.isoAudit, applicationId: appIds.erp },
+        { documentId: docIds.morningCheck, applicationId: appIds.monitoring },
+        { documentId: docIds.netbackupSla, applicationId: appIds.monitoring },
+        { documentId: docIds.adGpo, applicationId: appIds.iamSiem },
+        { documentId: docIds.fortigateSiem, applicationId: appIds.iamSiem },
+        { documentId: docIds.p2vMigration, applicationId: appIds.legacyReport },
       ],
     }),
   ]);
 
-  // 8. Seed 32 Realistic AuditLog Events across 5 Actors & 7 Days (including Today's Events & Delete Events)
+  // 8. Seed 35 Realistic AuditLog Events across 5 Actors & 7 Days (including Today's Events & Delete Events)
   const auditLogsData: Prisma.AuditLogCreateManyInput[] = [
     { userId: adminId, action: AuditAction.LOGIN, ipAddress: '10.20.4.12', timestamp: minutesAgo(10), details: JSON.stringify({ username: 'admin', source: 'demo-1-click', role: 'ADMIN' }) },
     { userId: adminId, action: AuditAction.VCENTER_SYNC, targetId: vcProdId, ipAddress: '10.20.4.12', timestamp: minutesAgo(12), details: JSON.stringify({ source: 'vcenter-prod.demo.local', synced: 16, changed: 1, new: 2 }) },
+    { userId: adminId, action: AuditAction.UPLOAD_ASSET_ATTACHMENT, targetId: assetIds.esxi01, ipAddress: '10.20.4.12', timestamp: minutesAgo(20), details: JSON.stringify({ asset: 'ESXI-PROD-01', filename: 'esxi-cluster-hardware-spec.pdf' }) },
     { userId: socAnalystId, action: AuditAction.LOGIN, ipAddress: '10.20.4.25', timestamp: minutesAgo(35), details: JSON.stringify({ username: 'soc_analyst', source: 'sso', role: 'EDITOR' }) },
     { userId: socAnalystId, action: AuditAction.VIEW_PASSWORD, targetId: assetIds.fw01, ipAddress: '10.20.4.25', timestamp: minutesAgo(42), details: JSON.stringify({ assetName: 'FW-FORTIGATE-01', ip: '10.10.9.10', reason: 'HA status verification' }) },
     { userId: dbaId, action: AuditAction.UPDATE_DATABASE, targetId: dbIds.oraCore, ipAddress: '10.20.4.33', timestamp: minutesAgo(58), details: JSON.stringify({ database: 'ORA19C-CORE', field: 'backupPolicy', status: 'verified' }) },
+    { userId: netLeadId, action: AuditAction.DOWNLOAD_ASSET_ATTACHMENT, targetId: assetIds.sw01, ipAddress: '10.20.4.41', timestamp: hoursAgo(1), details: JSON.stringify({ asset: 'SW-CORE-01', filename: 'sw-core-01-running-config.txt' }) },
     { userId: netLeadId, action: AuditAction.UPDATE_ASSET, targetId: assetIds.lb01, ipAddress: '10.20.4.41', timestamp: hoursAgo(2), details: JSON.stringify({ asset: 'LB-F5-PROD-01', change: 'Verified TLS 1.3 cipher profile' }) },
+    { userId: adminId, action: AuditAction.UPLOAD_KB_IMAGE, targetId: docIds.dcArchitecture, ipAddress: '10.20.4.12', timestamp: hoursAgo(2), details: JSON.stringify({ filename: 'diagram-dc-topology.jpg' }) },
     { userId: adminId, action: AuditAction.UPDATE_KB_DOCUMENT, targetId: docIds.morningCheck, ipAddress: '10.20.4.12', timestamp: hoursAgo(3), details: JSON.stringify({ title: 'Daily 07:30 Infrastructure Morning Health Round' }) },
     { userId: dbaId, action: AuditAction.COPY_PASSWORD, targetId: dbIds.oraSparc, ipAddress: '10.20.4.33', timestamp: hoursAgo(4), details: JSON.stringify({ database: 'ORA19C-TREASURY-SPARC', username: 'tres_dba' }) },
     { userId: adminId, action: AuditAction.EXPORT_DATA, ipAddress: '10.20.4.12', timestamp: hoursAgo(5), details: JSON.stringify({ format: 'xlsx', scope: 'full-inventory', rows: 52 }) },
@@ -3107,7 +3425,7 @@ export async function resetAndSeedDemoDatabase(
     { userId: adminId, action: AuditAction.CREATE_USER, targetId: dbaId, ipAddress: '10.20.4.12', timestamp: daysAgo(4), details: JSON.stringify({ username: 'somchai_dba', role: 'EDITOR' }) },
     { userId: adminId, action: AuditAction.CREATE_USER, targetId: netLeadId, ipAddress: '10.20.4.12', timestamp: daysAgo(4), details: JSON.stringify({ username: 'nattapong_net', role: 'EDITOR' }) },
     { userId: adminId, action: AuditAction.UPDATE_USER_ROLE, targetId: appOpsId, ipAddress: '10.20.4.12', timestamp: daysAgo(4), details: JSON.stringify({ username: 'pimchanok_app', role: 'VIEWER' }) },
-    { userId: dbaId, action: AuditAction.CREATE_KB_DOCUMENT, targetId: docIds.oraRman, ipAddress: '10.20.4.33', timestamp: daysAgo(5), details: JSON.stringify({ title: 'Oracle 19c RMAN Morning Verification SOP' }) },
+    { userId: dbaId, action: AuditAction.CREATE_KB_DOCUMENT, targetId: docIds.oraRman, ipAddress: '10.20.4.33', timestamp: daysAgo(5), details: JSON.stringify({ title: 'Oracle 19c RMAN & Data Guard Morning Verification SOP' }) },
     { userId: adminId, action: AuditAction.CREATE_KB_DOCUMENT, targetId: docIds.sanFc, ipAddress: '10.20.4.12', timestamp: daysAgo(5), details: JSON.stringify({ title: 'SAN Fibre Channel Path Recovery Checklist' }) },
     { userId: socAnalystId, action: AuditAction.CREATE_KB_DOCUMENT, targetId: docIds.isoAudit, ipAddress: '10.20.4.25', timestamp: daysAgo(5), details: JSON.stringify({ title: 'Credential Rotation & Quarterly Privileged Access Audit' }) },
     { userId: adminId, action: AuditAction.CREATE_SOURCE, targetId: vcProdId, ipAddress: '10.20.4.12', timestamp: daysAgo(6), details: JSON.stringify({ source: 'vcenter-prod.demo.local', version: '8.0 U3' }) },
@@ -3126,11 +3444,12 @@ export async function resetAndSeedDemoDatabase(
     vms: vmRecords.length,
     databases: 7,
     applications: 7,
-    docs: 9,
+    docs: 14,
     vcenterSources: 3,
     vmDiscoveries: 6,
     logicalDatabases: logicalDefs.length,
     credentials: credRecords.length,
     auditLogs: auditLogsData.length,
+    attachments: attachmentsData.length,
   };
 }

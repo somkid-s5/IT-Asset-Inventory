@@ -28,6 +28,7 @@ import { Role } from '../generated/prisma/client';
 import { Public } from '../auth/public.decorator';
 import { UpdateKnowledgeBaseDto } from './dto/update-knowledge-base.dto';
 import { CreateKnowledgeBaseDto } from './dto/create-knowledge-base.dto';
+import { resolveDemoStaticFile } from '../demo/demo-static-assets';
 
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
 
@@ -129,6 +130,11 @@ export class KnowledgeBaseController {
     const baseDir = process.env.VERCEL ? '/tmp' : process.cwd();
     const filePath = path.join(baseDir, 'uploads', 'kb', safeName);
     if (!fs.existsSync(filePath)) {
+      const demoFilePath = resolveDemoStaticFile('kb', safeName);
+      if (demoFilePath) {
+        res.sendFile(demoFilePath);
+        return;
+      }
       res.status(404).json({ message: 'Image not found' });
       return;
     }

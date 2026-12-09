@@ -10,6 +10,7 @@ import {
 import { AssetStatus, AuditAction } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { assertLifecycleWriteAllowed } from '../common/lifecycle-policy';
+import { resolveDemoStaticFile } from '../demo/demo-static-assets';
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
@@ -533,7 +534,18 @@ export class AssetAttachmentsService
   }
 
   async getDownloadPath(storedPath: string) {
-    return this.resolveStoredPath(storedPath, false);
+    const resolved = await this.resolveStoredPath(storedPath, false);
+    if (resolved) {
+      return resolved;
+    }
+    const normalized = storedPath.replace(/\\/g, '/');
+    if (normalized.startsWith('uploads/assets/')) {
+      return resolveDemoStaticFile(
+        'assets',
+        normalized.slice('uploads/assets/'.length),
+      );
+    }
+    return null;
   }
 
   async logDownload(attachmentId: string, assetId: string, userId: string) {

@@ -1,0 +1,23 @@
+# Brocade Fabric OS v9.1.1d - SAN Zoning Baseline
+# Switch: SAN-FC-SW-A (SYS-SW-FC01) | IP: 10.10.5.50
+# Fabric: Fabric-A (32Gb FC)
+
+SAN-FC-SW-A:admin> cfgshow
+Defined configuration:
+ cfg:   CFG_DC1_FABRIC_A
+                Z_ESXI01_PURE01; Z_ESXI02_PURE01; Z_ESXI03_PURE01;
+                Z_SPARC01_PURE01; Z_NBU01_PURE01
+
+ zone:  Z_ESXI01_PURE01
+                ESXI_PROD_01_HBA1; PURE01_CT0_FC0; PURE01_CT1_FC0
+ zone:  Z_ESXI02_PURE01
+                ESXI_PROD_02_HBA1; PURE01_CT0_FC0; PURE01_CT1_FC0
+ zone:  Z_ESXI03_PURE01
+                ESXI_PROD_03_HBA1; PURE01_CT0_FC1; PURE01_CT1_FC1
+ zone:  Z_SPARC01_PURE01
+                SPARC_CORE_01_FC0; PURE01_CT0_FC2; PURE01_CT1_FC2
+ zone:  Z_NBU01_PURE01
+                NBU_MEDIA_01_FC0; PURE01_CT0_FC3; PURE01_CT1_FC3
+
+Effective configuration:
+ cfg:   CFG_DC1_FABRIC_A (Active)

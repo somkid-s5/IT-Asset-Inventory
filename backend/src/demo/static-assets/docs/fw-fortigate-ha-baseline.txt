@@ -1,0 +1,19 @@
+# Fortinet FortiGate 600F HA Pair - Audit Baseline
+# Asset: FW-FORTIGATE-01 (SYS-FW-01) | FortiOS 7.4.5
+# Management IP: 10.10.9.10 | Location: Bangkok DC1 Rack A01 (U36)
+
+FG600F-HA-PRIMARY # get system ha status
+HA Health Status: OK
+Model: FortiGate-600F
+Mode: HA A-P
+Group: 10 (Name: DC1-CORE-FW)
+Debug: 0
+Cluster Uptime: 142 days 08:14:22
+Primary   : FG600FTK24001001, priority 200
+Secondary : FG600FTK24001002, priority 100
+Configuration Status:
+  FG600FTK24001001(updated 2 seconds ago): in-sync
+  FG600FTK24001002(updated 2 seconds ago): in-sync
+
+FG600F-HA-PRIMARY # get vpn ipsec tunnel summary
+'DC1-TO-DC2-DR'  10.30.9.1:0  selectors(total,up): 4/4  rx(pkt): 18492014  tx(pkt): 17901244
