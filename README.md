@@ -46,15 +46,15 @@ For team workflows, roles, secret handling and system administration, read the [
 
 | Virtual Machines & vCenter Discovery | Application Registry |
 |:---:|:---:|
-| ![Virtual Machines](docs/images/virtual-machines.png) | ![Application registry](docs/agents/ux-audit-2026-11-18/evidence/desktop-applications.png) |
+| ![Virtual Machines](docs/images/virtual-machines.png) | ![Application registry](docs/images/desktop-applications.png) |
 
 | Database Inventory | Data Quality |
 |:---:|:---:|
-| ![Database inventory](docs/agents/ux-audit-2026-11-18/evidence/desktop-databases.png) | ![Data quality](docs/agents/ux-audit-2026-11-18/evidence/desktop-data-quality.png) |
+| ![Database inventory](docs/images/desktop-databases.png) | ![Data quality](docs/images/desktop-data-quality.png) |
 
 | Knowledge Base |
 |:---:|
-| ![Knowledge base](docs/agents/ux-audit-2026-11-18/evidence/desktop-docs.png) |
+| ![Knowledge base](docs/images/desktop-docs.png) |
 
 *The three original screenshots show seeded local development data. Application, database, data-quality and knowledge-base captures are from the November 18, 2026 local UX audit; they illustrate test-environment workflows, not production inventory.*
 
@@ -156,4 +156,4 @@ npm run test:e2e  # Requires the API, PostgreSQL, and frontend test configuratio
 
 See [current CI runs](https://github.com/somkid-s5/IT-Asset-Inventory/actions) for build and browser acceptance results. The latest CI configuration explicitly pins the frontend to port 3000 to avoid the backend environment port conflict.
 
-For the documented acceptance baseline and remaining team-deployment gates, see [release readiness checked through 2026-11-17](docs/release-readiness-2026-11-17.md). For install/upgrade/HTTPS steps, see the [deployment guide](docs/DEPLOYMENT_GUIDE.md); for recovery, see the [backup and recovery contract](docs/backup-recovery.md).
+For the documented acceptance baseline and remaining team-deployment gates, see [production-readiness checklist](docs/production-readiness.md). For install/upgrade/HTTPS steps, see the [deployment guide](docs/DEPLOYMENT_GUIDE.md); for recovery, see the [backup and recovery contract](docs/backup-recovery.md).
